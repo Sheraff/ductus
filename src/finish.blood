@@ -5,44 +5,56 @@ namespace ductus
 /// In milliseconds. Busier drawings speed up to fit.
 priv const LONGEST: f64 = 8000.0
 
-pub struct Finished {
-    pub svg: str
-    /// The same without masks, timing and text, for a card on the wall. Letters refer to a shared alphabet.
-    pub card: str
-    pub width: str
-    pub height: str
-    /// The first color that isn't black.
-    pub pen: str
-    /// The masks of each letter in it, by the name that the card uses.
-    pub letters: Vec<(str, str)>
-}
-
 /// Something that is drawn in one go.
+@derive(Copy)
 priv struct Item {
     /// The element it was in.
     group: u64
-    pen: str
+    /// Which of the drawing's pens.
+    pen: u64
     kind: Kind
     ms: f64
-    /// The element without its end, and what the card has in its place.
-    svg: str
-    card: str
+    /// Where its part of the body ends.
+    end: u64
 }
 
 @derive(Copy, Eq)
 priv enum Kind { Letter, Line, Area }
 
-/// Everything that is known while reading.
-priv struct Draft {
-    id: str
-    screen: f64
-    preserve: bool
-    items: Vec<Item>
-    /// The strokes of letters, in the order of their first use, and their names.
-    definitions: str
-    used: Set<str>
-    letters: Vec<(str, str)>
-    texts: str
+/// A finished drawing. One is used for all of them, so that its memory is, too.
+struct Drawing {
+    svg: std.bytes.Bytes
+    /// The same without masks, timing and text, for a card on the wall. Letters refer to a shared alphabet.
+    card: std.bytes.Bytes
+    width: str
+    height: str
+    /// The first color that isn't black.
+    pen: str
+    /// Its letters in the order of their first use.
+    letters: Vec<u64>
+
+    /// What follows is only known while reading.
+    priv id: str
+    priv screen: f64
+    priv preserve: bool
+    priv items: Vec<Item>
+    priv pens: Vec<str>
+    /// The elements of the items, one after the other, each without its time and its end.
+    priv body: std.bytes.Bytes
+    priv definitions: std.bytes.Bytes
+    priv texts: std.bytes.Bytes
+    /// The pen of the last letters on the card, if they are still together.
+    priv card_pen: Option<u64>
+    priv spots: Vec<Spot>
+    priv steps: Vec<f32>
+}
+
+fn Drawing.new() -> Drawing {
+    Drawing {
+        svg: std.bytes.Bytes.new(), card: std.bytes.Bytes.new(), width: "", height: "", pen: "", letters: [], id: "", screen: 0.0
+        preserve: false, items: [], pens: [], body: std.bytes.Bytes.new(), definitions: std.bytes.Bytes.new()
+        texts: std.bytes.Bytes.new(), card_pen: .None, spots: [], steps: []
+    }
 }
 
 /// As JavaScript writes a number that it has rounded.
@@ -52,7 +64,9 @@ fn round(x: f64, digits: u8 = 2) -> str {
     if out == "-0" { "0" } else { out }
 }
 
-priv fn base36(n: u64) -> str {
+priv fn push_round(mut out: std.bytes.Bytes, x: f64, digits: u8 = 2) { out.push_str(round(x, digits)) }
+
+fn base36(n: u64) -> str {
     let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
     let out = ""
     loop (rest: u64 = n, unit: u64 = 1) {
@@ -80,11 +94,21 @@ priv const ON_SHAPES: str = " d points x1 y1 x2 y2 fill stroke stroke-width stro
 priv const ON_TEXT: str = " transform fill font-family font-size letter-spacing "
 priv const ON_SVG: str = " version id xmlns xmlns:xlink x y width height viewBox enable-background xml:space style "
 
-pub fn finish(d: [u8], name: str, alphabet: Alphabet) -> Finished fails { Refused } {
+/// Reads an export and replaces the drawing by it.
+fn Drawing.finish(mut draft: Drawing, d: [u8], name: str, alphabet: Alphabet) fails { Refused } {
     let m = Markup.new()
-    let draft = Draft { id: identify(name), screen: 0.0, preserve: false, items: [], definitions: "", used: Set.new(), letters: [], texts: "" }
+    draft.id = identify(name)
+    draft.screen = 0.0
+    draft.letters.clear()
+    draft.items.clear()
+    draft.pens.clear()
+    draft.card_pen = .None
+    draft.card.clear()
+    draft.body.clear()
+    draft.definitions.clear()
+    draft.texts.clear()
     let box = [0.0f32; 4]
-    let eraser: Option<str> = .None
+    let eraser: Option<Span> = .None
     // The elements that are open, by when they started.
     let open: Vec<u64> = []
     let count = 0u64
@@ -98,7 +122,7 @@ pub fn finish(d: [u8], name: str, alphabet: Alphabet) -> Finished fails { Refuse
         let group = if open.is_empty() { 0 } else { open[open.len() - 1] }
         if m.is(d, "svg") {
             m.only(d, ON_SVG)?
-            read_numbers(m.get(d, "viewBox"), mut box)?
+            read_numbers(m.raw(d, "viewBox"), mut box)?
             if box[0] != 0.0 || box[1] != 0.0 || box[2] <= 0.0 || box[3] <= 0.0 { fail Refused { why: "the viewBox" } }
             let has_size = m.find(d, "width").is_some()
             if has_size != m.find(d, "height").is_some() { fail Refused { why: "a drawing with half a size" } }
@@ -115,10 +139,8 @@ pub fn finish(d: [u8], name: str, alphabet: Alphabet) -> Finished fails { Refuse
             continue
         } else if m.is(d, "path") && eraser.is_none() {
             if m.get(d, "stroke") != "#FFFFFF" { fail Refused { why: "a first path that is not the white eraser" } }
-            let way = m.get(d, "d")
-            // Only to know that it can be read.
-            let _ = length_of(way)?
-            eraser = .Some(move way)
+            check_path(m.raw(d, "d"))?
+            eraser = m.find(d, "d")
         } else if m.is(d, "path") || m.is(d, "line") || m.is(d, "polyline") {
             draft.trace(m, d, group)?
         } else {
@@ -128,15 +150,39 @@ pub fn finish(d: [u8], name: str, alphabet: Alphabet) -> Finished fails { Refuse
     }
     if draft.screen == 0.0 { fail Refused { why: "a file that is not an SVG" } }
     if !open.is_empty() { fail Refused { why: "a file that ends too early" } }
-    let .Some(way) = move eraser else { fail Refused { why: "a drawing without the white eraser as its first path" } }
-    draft.assemble(round(box[2].to_f64()), round(box[3].to_f64()), way)
+    let .Some(way) = eraser else { fail Refused { why: "a drawing without the white eraser as its first path" } }
+    draft.width = round(box[2].to_f64())
+    draft.height = round(box[3].to_f64())
+    draft.assemble(d[way.from..way.to])
+}
+
+/// Which pen has a color.
+priv fn Drawing.pen_of(mut draft: Drawing, color: str) -> u64 {
+    for i in 0..draft.pens.len() { if draft.pens[i] == color { return i } }
+    draft.pens.push(color.clone())
+    draft.pens.len() - 1
+}
+
+/// Letters in a row share their color on the card, and everything else has none.
+priv fn Drawing.take_card_pen(mut draft: Drawing, pen: Option<u64>) {
+    if pen == draft.card_pen { return }
+    if draft.card_pen.is_some() { draft.card.push_str("</g>") }
+    if pen is .Some(next) {
+        draft.card.push_str("<g fill=\"")
+        draft.card.push_str(draft.pens[next])
+        draft.card.push_str("\">")
+    }
+    draft.card_pen = pen
 }
 
 /// Adds a shape.
-priv fn Draft.trace(mut draft: Draft, m: Markup, d: [u8], group: u64) fails { Refused } {
+priv fn Drawing.trace(mut draft: Drawing, m: Markup, d: [u8], group: u64) fails { Refused } {
     m.only(d, ON_SHAPES)?
-    let way = m.way(d)
-    let length = length_of(way)?
+    let start = draft.body.len()
+    draft.body.push_str("<path d=\"")
+    let way = draft.body.len()
+    m.push_way(d, mut draft.body)
+    let length = length_of(draft.body.view_range(way, draft.body.len()))?
     let stroke = m.get(d, "stroke")
     let fill = m.get(d, "fill")
     if fill.is_empty() { fill = "#000000" }
@@ -145,24 +191,40 @@ priv fn Draft.trace(mut draft: Draft, m: Markup, d: [u8], group: u64) fails { Re
     if !has_stroke && !is_filled { fail Refused { why: "a shape without a color" } }
     if has_stroke && !is_color(stroke) { fail Refused { why: "the color $stroke" } }
     if is_filled && !is_color(fill) { fail Refused { why: "the color $fill" } }
+    draft.body.push_str("\"")
 
-    let looks = ""
+    // The card has the same, but for the timing.
+    draft.take_card_pen(.None)
+    draft.card.push_bytes(draft.body.view_range(start, draft.body.len()))
+    if !is_filled {
+        draft.body.push_str(" pathLength=\"1\" data-l=\"")
+        push_round(mut draft.body, length, 1)
+        draft.body.push_str("\"")
+    }
+    let looks = draft.body.len()
     // Bloodink wants to know the color of every pen, even of one that leaves no line.
-    looks.push(if has_stroke { " stroke=\"$stroke\"" } else { " stroke=\"$fill\"" })
-    if is_filled { looks.push(" fill=\"$fill\"") }
+    draft.body.push_str(" stroke=\"")
+    draft.body.push_str(if has_stroke { stroke } else { fill })
+    if is_filled {
+        draft.body.push_str("\" fill=\"")
+        draft.body.push_str(fill)
+    }
     let width: f32 = if !has_stroke { 0.0 } else if m.find(d, "stroke-width").is_some() { m.number(d, "stroke-width")? } else { 1.0 }
-    looks.push(" stroke-width=\"${round(width.to_f64())}\"")
+    draft.body.push_str("\" stroke-width=\"")
+    push_round(mut draft.body, width.to_f64())
+    draft.body.push_str("\"")
     // The finished drawing is round unless it says otherwise, an SVG is not.
     for (name, plain) in [("stroke-linecap", "butt"), ("stroke-linejoin", "miter")] {
         let value = m.get(d, name)
         if value.is_empty() { value = plain.clone() }
-        if value != "round" { looks.push(" $name=\"$value\"") }
+        if value != "round" { draft.body.push_str(" $name=\"$value\"") }
     }
-    let timing = if is_filled { "" } else { " pathLength=\"1\" data-l=\"${round(length, 1)}\"" }
+    draft.card.push_bytes(draft.body.view_range(looks, draft.body.len()))
+    draft.card.push_str("/>")
+    let pen = draft.pen_of(if has_stroke { stroke } else { fill })
     draft.items.push(Item {
-        group, pen: if has_stroke { stroke } else { fill }.clone(), kind: if is_filled { Kind.Area } else { Kind.Line }
+        group, pen, kind: if is_filled { Kind.Area } else { Kind.Line }, end: draft.body.len()
         ms: if is_filled { 200.0 } else { 20.0 * std.f64.pow(length, 0.6) }
-        svg: "<path d=\"$way\"$timing$looks", card: "<path d=\"$way\"$looks/>"
     })
 }
 
@@ -196,7 +258,7 @@ priv fn Markup.style(m: Markup, d: [u8], around: Run) -> Run fails { Refused } {
 }
 
 /// Reads on to the end of a text, and writes it as pen strokes.
-priv fn Draft.write(mut draft: Draft, mut m: Markup, d: [u8], group: u64, alphabet: Alphabet) fails { Refused } {
+priv fn Drawing.write(mut draft: Drawing, mut m: Markup, d: [u8], group: u64, alphabet: Alphabet) fails { Refused } {
     m.only(d, ON_TEXT)?
     let matrix = read_matrix(m.get(d, "transform"))?
     let whole = m.style(d, Run { text: "", start: .None, size: 0.0, spacing: 0.0, pen: "#000000" })?
@@ -253,63 +315,118 @@ priv fn collapse(mut runs: Vec<Run>) {
     }
 }
 
-priv fn write_matrix(m: Matrix) -> str {
-    "matrix(${round(m.a, 4)} ${round(m.b, 4)} ${round(m.c, 4)} ${round(m.d, 4)} ${round(m.e)} ${round(m.f)})"
+priv fn push_matrix(mut out: std.bytes.Bytes, m: Matrix) {
+    out.push_str("transform=\"matrix(")
+    for n in [m.a, m.b, m.c, m.d] {
+        push_round(mut out, n, 4)
+        out.push_byte(' ')
+    }
+    push_round(mut out, m.e)
+    out.push_byte(' ')
+    push_round(mut out, m.f)
+    out.push_str(")\"")
+}
+
+priv fn push_place(mut out: std.bytes.Bytes, x: str, y: str) {
+    out.push_str("x=\"")
+    out.push_str(x)
+    out.push_str("\" y=\"")
+    out.push_str(y)
+    out.push_str("\"")
 }
 
 /// Adds the strokes of a text, and the text itself for people who select it.
-priv fn Draft.set(mut draft: Draft, matrix: Matrix, runs: [Run], group: u64, alphabet: Alphabet) fails { Refused } {
-    let spots = place_runs(alphabet.font, runs, matrix.zoom(draft.screen))?
-    let lines: Vec<(Spot, str)> = []
-    for r in 0..runs.len() {
-        let run = runs[r]
-        if spots[r].is_empty() { continue }
-        let first = spots[r][0]
-        if lines.len() > 0 && lines[lines.len() - 1].0.y == first.y {
-            let last = lines.len() - 1
-            lines[last].1.push(run.text)
-        } else {
-            lines.push((first, run.text.clone()))
+priv fn Drawing.set(mut draft: Drawing, matrix: Matrix, runs: [Run], group: u64, alphabet: Alphabet) fails { Refused } {
+    place_runs(alphabet.font, runs, matrix.zoom(draft.screen), mut draft.spots, mut draft.steps)?
+    draft.texts.push_str("<text ")
+    push_matrix(mut draft.texts, matrix)
+    draft.texts.push_str(" font-size=\"$FONT_SIZE\">")
+    let i = 0u64
+    // Runs at the same height are one line.
+    let height: Option<f32> = .None
+    let line = ""
+    for run in runs {
+        if run.text.is_empty() { continue }
+        let first = draft.spots[i]
+        if height != Option.Some(first.y) {
+            draft.end_line(height.is_some(), line)
+            line = ""
+            draft.texts.push_str("<tspan ")
+            push_place(mut draft.texts, round(first.x.to_f64()), round(first.y.to_f64()))
+            draft.texts.push_str(">")
+            height = .Some(first.y)
         }
+        line.push(run.text)
         // What is printed for people is what style sheets say, which has six digits.
-        let scale = (std.num.parse_f64(round(run.size.to_f64(), 4)) ?? 0.0) / FONT_SIZE
-        let i = 0u64
+        let scale = ((std.num.parse_f64(round(run.size.to_f64(), 4)) ?? 0.0) / FONT_SIZE).to_f32()
+        let pen = draft.pen_of(run.pen)
         for char in run.text.chars() {
-            let at = spots[r][i]
+            let at = draft.spots[i]
             i += 1
             if char == ' ' || char == 0xa0 { continue }
-            let key = same_shape(char)
-            let .Some(glyph) = alphabet.glyphs.get_view(key) else { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the alphabet does not have" } }
-            let place = matrix.moved(at.x, at.y).scaled(scale.to_f32()).moved(glyph.x.to_f32(), (10.0 - glyph.height + glyph.y).to_f32())
-            draft.place_letter(key, glyph, place, run.pen, group)
+            let .Some(which) = alphabet.find(same_shape(char)) else { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the alphabet does not have" } }
+            let glyph = alphabet.glyphs[which]
+            draft.place_letter(which, glyph, matrix.moved(at.x, at.y).scaled(scale).moved(glyph.x.to_f32(), (10.0 - glyph.height + glyph.y).to_f32()), pen, group)
         }
     }
-    draft.texts.push("<text transform=\"${write_matrix(matrix)}\" font-size=\"$FONT_SIZE\">")
-    for (at, words) in lines {
-        draft.texts.push("<tspan x=\"${round(at.x.to_f64())}\" y=\"${round(at.y.to_f64())}\">${escape(tidy(words))}</tspan>")
-    }
-    draft.texts.push("</text>")
+    draft.end_line(height.is_some(), line)
+    draft.texts.push_str("</text>")
 }
 
-priv fn Draft.place_letter(mut draft: Draft, key: str, glyph: Glyph, m: Matrix, pen: str, group: u64) {
-    let letter = base36(std.text.decode_char(key, 0).c.to_u64())
-    let is_flat = (m.a - 1.0).abs() < 1.0e-3 && (m.d - 1.0).abs() < 1.0e-3 && m.b.abs() < 1.0e-3 && m.c.abs() < 1.0e-3
-    let place = if is_flat { "x=\"${round(m.e)}\" y=\"${round(m.f)}\"" } else { "transform=\"${write_matrix(m)}\"" }
-    // One decimal is enough on the wall.
-    let rough = if is_flat { "x=\"${shorter(round(m.e))}\" y=\"${shorter(round(m.f))}\"" } else { place.clone() }
+priv fn Drawing.end_line(mut draft: Drawing, is_open: bool, words: str) {
+    if !is_open { return }
+    push_escaped(mut draft.texts, tidy(words))
+    draft.texts.push_str("</tspan>")
+}
+
+/// The masks and strokes of a letter, for all places where it is used.
+priv fn Drawing.define(mut draft: Drawing, glyph: Glyph) {
+    let out = std.mem.take(mut draft.definitions)
     for i in 0..glyph.strokes.len() {
-        let stroke = glyph.strokes[i]
-        let name = "${draft.id}-$letter$i"
-        if draft.used.insert(name.clone()) {
-            draft.letters.push((letter.clone(), stroke.clip.clone()))
-            draft.definitions.push("<clipPath id=\"${name}c\"><path d=\"${stroke.clip}\"/></clipPath><path id=\"$name\" clip-path=\"url(#${name}c)\" stroke-width=\"6\" pathLength=\"1\" data-l=\"${round(stroke.length, 1)}\" d=\"${stroke.pen}\"/>")
-        }
-        draft.items.push(Item {
-            group, pen: pen.clone(), kind: .Letter, ms: 10.0 + stroke.length * 0.6
-            svg: "<use href=\"#$name\" stroke=\"$pen\" $place"
-            // One reference draws all strokes of a letter.
-            card: if i == 0 { "<use href=\"#l$letter\" $rough/>" } else { "" }
-        })
+        let name = "${draft.id}-${glyph.name}$i"
+        out.push_str("<clipPath id=\"")
+        out.push_str(name)
+        out.push_str("c\"><path d=\"")
+        out.push_str(glyph.strokes[i].clip)
+        out.push_str("\"/></clipPath><path id=\"")
+        out.push_str(name)
+        out.push_str("\" clip-path=\"url(#")
+        out.push_str(name)
+        out.push_str("c)\" stroke-width=\"6\" pathLength=\"1\" data-l=\"")
+        push_round(mut out, glyph.strokes[i].length, 1)
+        out.push_str("\" d=\"")
+        out.push_str(glyph.strokes[i].pen)
+        out.push_str("\"/>")
+    }
+    draft.definitions = move out
+}
+
+priv fn Drawing.place_letter(mut draft: Drawing, which: u64, glyph: Glyph, m: Matrix, pen: u64, group: u64) {
+    if !draft.letters.contains(which) {
+        draft.letters.push(which)
+        draft.define(glyph)
+    }
+    let is_flat = (m.a - 1.0).abs() < 1.0e-3 && (m.d - 1.0).abs() < 1.0e-3 && m.b.abs() < 1.0e-3 && m.c.abs() < 1.0e-3
+    let (x, y) = (round(m.e), round(m.f))
+    // One reference draws all strokes of a letter.
+    draft.take_card_pen(.Some(pen))
+    draft.card.push_str("<use href=\"#l")
+    draft.card.push_str(glyph.name)
+    draft.card.push_str("\" ")
+    // One decimal is enough on the wall.
+    if is_flat { push_place(mut draft.card, shorter(x), shorter(y)) } else { push_matrix(mut draft.card, m) }
+    draft.card.push_str("/>")
+    for i in 0..glyph.strokes.len() {
+        draft.body.push_str("<use href=\"#")
+        draft.body.push_str(draft.id)
+        draft.body.push_str("-")
+        draft.body.push_str(glyph.name)
+        draft.body.push_u64(i)
+        draft.body.push_str("\" stroke=\"")
+        draft.body.push_str(draft.pens[pen])
+        draft.body.push_str("\" ")
+        if is_flat { push_place(mut draft.body, x, y) } else { push_matrix(mut draft.body, m) }
+        draft.items.push(Item { group, pen, kind: .Letter, ms: 10.0 + glyph.strokes[i].length * 0.6, end: draft.body.len() })
     }
 }
 
@@ -318,46 +435,54 @@ priv fn shorter(text: str) -> str { if text.contains(".") { round(std.num.parse_
 
 priv const DARK: str = "#000000 #010101 #231F20 #FFFFFF"
 
-priv fn Draft.assemble(draft: Draft, width: str, height: str, eraser: str) -> Finished {
-    // Pause to change pens, to move to another part of the drawing, or to lift the hand.
-    let starts: Vec<f64> = []
+/// How long to pause before an item: to change pens, to move to another part of the drawing, or to lift the hand.
+@inline
+priv fn Item.pause(item: Item, last: Item) -> f64 {
+    if last.pen != item.pen { 260.0 } else if last.group != item.group { 200.0 } else if item.kind == Kind.Letter { 0.0 } else { 90.0 }
+}
+
+/// Puts everything together, now that it is known how long it takes.
+priv fn Drawing.assemble(mut draft: Drawing, eraser: [u8]) {
     let end = 0.0f64
-    let pen: Option<str> = .None
+    draft.pen = "#AD123C"
+    let has_pen = false
     for i in 0..draft.items.len() {
         let item = draft.items[i]
-        if i > 0 {
-            let last = draft.items[i - 1]
-            end += if last.pen != item.pen { 260.0 } else if last.group != item.group { 200.0 } else if item.kind == Kind.Letter { 0.0 } else { 90.0 }
-        }
-        starts.push(end)
+        if i > 0 { end += item.pause(draft.items[i - 1]) }
         end += item.ms
-        let color = std.text.ascii_upper_str(item.pen)
-        if pen.is_none() && !DARK.contains(color) { pen = .Some(move color) }
+        if has_pen { continue }
+        let color = std.text.ascii_upper_str(draft.pens[item.pen])
+        if DARK.contains(color) { continue }
+        draft.pen = move color
+        has_pen = true
     }
     let squeeze = if end > LONGEST { LONGEST / end } else { 1.0 }
+    draft.take_card_pen(.None)
 
-    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $width $height\" width=\"$width\" height=\"$height\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><defs>"
-    svg.push(draft.definitions)
-    svg.push("</defs>\n")
-    let card = ""
-    let color = ""
+    let svg = std.mem.take(mut draft.svg)
+    svg.clear()
+    svg.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${draft.width} ${draft.height}\" width=\"${draft.width}\" height=\"${draft.height}\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><defs>")
+    svg.push_bytes(draft.definitions)
+    svg.push_str("</defs>\n")
+    let now = 0.0f64
+    let from = 0u64
     for i in 0..draft.items.len() {
         let item = draft.items[i]
-        let start = (starts[i] * squeeze + 0.5).floor().to_u64()
-        let ms = std.num.max((item.ms * squeeze + 0.5).floor().to_u64(), 1)
-        svg.push("${item.svg} data-t=\"$start $ms\"${if item.kind == Kind.Area { " data-fill=\"\"" } else { "" }}/>\n")
-        // Letters in a row share their color.
-        let next = if item.kind == Kind.Letter { item.pen.clone() } else { "" }
-        if next != color {
-            if !color.is_empty() { card.push("</g>") }
-            if !next.is_empty() { card.push("<g fill=\"$next\">") }
-            color = move next
-        }
-        card.push(item.card)
+        if i > 0 { now += item.pause(draft.items[i - 1]) }
+        svg.push_bytes(draft.body.view_range(from, item.end))
+        svg.push_str(" data-t=\"")
+        svg.push_u64((now * squeeze + 0.5).floor().to_u64())
+        svg.push_byte(' ')
+        svg.push_u64(std.num.max((item.ms * squeeze + 0.5).floor().to_u64(), 1))
+        svg.push_str(if item.kind == Kind.Area { "\" data-fill=\"\"/>\n" } else { "\"/>\n" })
+        now += item.ms
+        from = item.end
     }
-    if !color.is_empty() { card.push("</g>") }
-    if draft.items.is_empty() { svg.push("\n") }
-    svg.push("<g class=\"text\" fill=\"transparent\" font-family=\"Permanent Marker\">${draft.texts}</g>\n")
-    svg.push("<path class=\"eraser\" visibility=\"hidden\" pathLength=\"1\" stroke=\"#fff\" stroke-width=\"120\" stroke-linecap=\"butt\" stroke-linejoin=\"bevel\" d=\"$eraser\"/></svg>\n")
-    Finished { svg, card, width: width.clone(), height: height.clone(), pen: pen ?? "#AD123C", letters: draft.letters.clone() }
+    if draft.items.is_empty() { svg.push_str("\n") }
+    svg.push_str("<g class=\"text\" fill=\"transparent\" font-family=\"Permanent Marker\">")
+    svg.push_bytes(draft.texts)
+    svg.push_str("</g>\n<path class=\"eraser\" visibility=\"hidden\" pathLength=\"1\" stroke=\"#fff\" stroke-width=\"120\" stroke-linecap=\"butt\" stroke-linejoin=\"bevel\" d=\"")
+    push_tidy(mut svg, eraser)
+    svg.push_str("\"/></svg>\n")
+    draft.svg = move svg
 }

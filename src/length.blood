@@ -9,7 +9,8 @@ fn distance(a: Spot, b: Spot) -> f64 {
     (x * x + y * y).sqrt().to_f32().to_f64()
 }
 
-/// Gauss-Legendre: where to look at a curve, from its middle out, and how much each look counts.
+/// Gauss-Legendre: where to look at a curve, from its middle to one end, and how much each look counts. The other half is
+/// the same.
 priv const LOOKS: [f64; 4] = [0.183434642495649805, 0.525532409916328986, 0.796666477413626740, 0.960289856497536232]
 priv const WEIGHTS: [f64; 4] = [0.362683783378361983, 0.313706645877887287, 0.222381034453374471, 0.101228536290376259]
 
@@ -17,18 +18,22 @@ priv const WEIGHTS: [f64; 4] = [0.362683783378361983, 0.313706645877887287, 0.22
 @derive(Copy)
 priv struct Speed { ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64 }
 
-priv fn Speed.at(s: Speed, t: f64) -> f64 {
-    let r = 1.0 - t
-    let (a, b, c) = (3.0 * r * r, 6.0 * r * t, 3.0 * t * t)
-    let (x, y) = (a * s.ax + b * s.bx + c * s.cx, a * s.ay + b * s.by + c * s.cy)
+/// How fast the pen is at four moments.
+@inline
+priv fn Speed.at(s: Speed, t: simd<f64, 4>) -> simd<f64, 4> {
+    let r = std.simd.f64x4.splat(1.0) - t
+    let three = std.simd.f64x4.splat(3.0)
+    let (a, b, c) = (three * r * r, std.simd.f64x4.splat(6.0) * r * t, three * t * t)
+    let x = a * std.simd.f64x4.splat(s.ax) + b * std.simd.f64x4.splat(s.bx) + c * std.simd.f64x4.splat(s.cx)
+    let y = a * std.simd.f64x4.splat(s.ay) + b * std.simd.f64x4.splat(s.by) + c * std.simd.f64x4.splat(s.cy)
     (x * x + y * y).sqrt()
 }
 
 priv fn Speed.over(s: Speed, from: f64, to: f64) -> f64 {
-    let (middle, half) = ((from + to) / 2.0, (to - from) / 2.0)
-    let sum = 0.0f64
-    for i in 0..4 { sum += WEIGHTS[i] * (s.at(middle - half * LOOKS[i]) + s.at(middle + half * LOOKS[i])) }
-    sum * half
+    let (middle, half) = (std.simd.f64x4.splat((from + to) / 2.0), (to - from) / 2.0)
+    let away = std.simd.f64x4.splat(half) * std.simd.f64x4.from_array(LOOKS)
+    let sum = (s.at(middle - away) + s.at(middle + away)) * std.simd.f64x4.from_array(WEIGHTS)
+    (sum.lane(0) + sum.lane(1) + sum.lane(2) + sum.lane(3)) * half
 }
 
 /// Looks closer until that makes no difference.
@@ -57,7 +62,7 @@ priv fn mirror(pen: Spot, control: Spot) -> Spot { Spot { x: 2.0 * pen.x - contr
 
 /// Coordinates are added up in single precision, as Chrome does it: most lengths in a drawing are a round number of
 /// hundredths, so the last bit decides which way they are rounded.
-priv fn walk(d: [u8]) -> f64 fails { bloodink.BadPath } {
+priv fn walk(d: [u8], is_measured: bool) -> f64 fails { bloodink.BadPath } {
     let n = bloodink.Numbers { at: 0 }
     let zero = Spot { x: 0.0, y: 0.0 }
     let (pen, start, control) = (zero, zero, zero)
@@ -105,14 +110,14 @@ priv fn walk(d: [u8]) -> f64 fails { bloodink.BadPath } {
                 let a = read_spot(mut n, d, from)?
                 control = read_spot(mut n, d, from)?
                 pen = read_spot(mut n, d, from)?
-                sum += cubic_length(before, a, control, pen)
+                if is_measured { sum += cubic_length(before, a, control, pen) }
                 next_curve = 'C'
             },
             'S' => {
                 let a = if curve == 'C' { mirror(pen, control) } else { pen }
                 control = read_spot(mut n, d, from)?
                 pen = read_spot(mut n, d, from)?
-                sum += cubic_length(before, a, control, pen)
+                if is_measured { sum += cubic_length(before, a, control, pen) }
                 next_curve = 'C'
             },
             'Q' | 'T' => {
@@ -124,7 +129,7 @@ priv fn walk(d: [u8]) -> f64 fails { bloodink.BadPath } {
                     pen
                 }
                 pen = read_spot(mut n, d, from)?
-                sum += cubic_length(before, third(before, control), third(pen, control), pen)
+                if is_measured { sum += cubic_length(before, third(before, control), third(pen, control), pen) }
                 next_curve = 'Q'
             },
             'Z' => {
@@ -143,10 +148,13 @@ priv fn third(end: Spot, control: Spot) -> Spot {
     Spot { x: (end.x + 2.0 * control.x) / 3.0, y: (end.y + 2.0 * control.y) / 3.0 }
 }
 
-fn length_of(path: str) -> f64 fails { Refused } {
-    walk(path) catch {
-        bloodink.BadPath { at } => {
-            fail Refused { why: "path data at \"${std.text.from_utf8_lossy(std.bytes.of_str(path)[at..std.num.min(at + 20, path.len())])}\"" }
-        },
+fn length_of(path: [u8]) -> f64 fails { Refused } { read_path(path, true)? }
+
+/// Refuses path data that cannot be read.
+fn check_path(path: [u8]) fails { Refused } { let _ = read_path(path, false)? }
+
+priv fn read_path(path: [u8], is_measured: bool) -> f64 fails { Refused } {
+    walk(path, is_measured) catch {
+        bloodink.BadPath { at } => { fail Refused { why: "path data at \"${tidy(path[at..std.num.min(at + 20, path.len())])}\"" } },
     }
 }

@@ -3,11 +3,20 @@ namespace ductus
 priv const HEAD: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400px\" height=\"200px\" viewBox=\"0 0 400 200\" xml:space=\"preserve\">"
 priv const ERASER: str = "<path fill=\"none\" stroke=\"#FFFFFF\" stroke-width=\"120\" d=\"M0,0L400,200\"/>"
 
-priv fn finished(body: str) -> Finished fails { Refused } { finish("$HEAD$ERASER$body</svg>", "test", letters()?)? }
+priv fn finish(svg: str) -> Drawing fails { Refused } {
+    let drawing = Drawing.new()
+    drawing.finish(svg, "test", letters()?)?
+    drawing
+}
+
+priv fn finished(body: str) -> Drawing fails { Refused } { finish("$HEAD$ERASER$body</svg>")? }
+
+priv fn Drawing.text(d: Drawing) -> str { std.text.from_utf8_lossy(d.svg) }
+priv fn Drawing.card_text(d: Drawing) -> str { std.text.from_utf8_lossy(d.card) }
 
 priv fn refusal(svg: str) -> str {
     try {
-        let _ = finish(svg, "test", letters()?)?
+        let _ = finish(svg)?
         "accepted"
     } catch {
         Refused { why } => why,
@@ -19,7 +28,8 @@ priv const BLOCK: str = "<svg viewBox=\"0 0 20 36.5\"><defs><path d=\"M2,10h10v1
 
 priv fn letters() -> Alphabet fails { Refused } {
     let alphabet = Alphabet.new()
-    for char in ["m", "e", "&", "i", "a", "b"] { alphabet.learn(char, BLOCK)? }
+    let desk = Desk.new()
+    for char in ["m", "e", "&", "i", "a", "b"] { alphabet.learn(char, BLOCK, mut desk)? }
     alphabet
 }
 
@@ -54,7 +64,7 @@ test "smooth curves go on in the direction of the last one" {
 
 test "broken path data is refused" {
     for d in ["L1,1", "M1", "M1,1X", "M1,1L", "M1,1z2,2", "5", "M1,1A1,1,0,0,0,2,2"] {
-        let result = try length_of(d)
+        let result = try check_path(d)
         assert result.is_err()
     }
 }
@@ -68,15 +78,17 @@ test "text is where Chrome puts it" {
         Run { text: "what", start: .Some(Spot { x: 0.0, y: 0.0 }), size: 30.74, spacing: 0.0, pen: "#000000" }
         Run { text: "you are", start: .Some(Spot { x: -17.8, y: 30.0 }), size: 30.74, spacing: 0.0, pen: "#000000" }
     ]
-    let spots = place_runs(font, runs, zoom)?
+    let (spots, pens): (Vec<Spot>, Vec<f32>) = ([], [])
+    place_runs(font, runs, zoom, mut spots, mut pens)?
     let what: Vec<f32> = [0.0, 25.35956382751465, 43.24466323852539, 60.3385009765625]
     let you: Vec<f32> = [-17.799997329711914, -5.963789463043213, 12.601399421691895, 30.277238845825195, 41.65569305419922, 59.51463317871094, 76.14418029785156]
-    assert [s.x for s in spots[0]] == what
-    assert [s.x for s in spots[1]] == you
+    assert [s.x for s in spots[..4]] == what
+    assert [s.x for s in spots[4..]] == you
     // (being)⋂(questions)=impressions, which has one.
     zoom = Matrix {}.zoom(screen_scale(.Some((487.6, 281.8)), 487.6, 281.8))
     let who: Vec<f32> = [0.0, 25.34407615661621, 43.21930694580078]
-    assert [s.x for s in place_runs(font, [Run { text: "who", start: .None, size: 30.74, spacing: 0.0, pen: "" }], zoom)?[0]] == who
+    place_runs(font, [Run { text: "who", start: .None, size: 30.74, spacing: 0.0, pen: "" }], zoom, mut spots, mut pens)?
+    assert [s.x for s in spots] == who
 }
 
 priv fn write_path(path: bloodink.Path, x: f64, y: f64) -> str {
@@ -99,48 +111,81 @@ priv fn write_path(path: bloodink.Path, x: f64, y: f64) -> str {
 /// The font's own letters, put somewhere else, must find the way back.
 test "letters find their place" {
     let font = Font.open()
+    let desk = Desk.new()
     let shifts: [(f64, f64); 4] = [(0.0, 0.0), (1.35, -0.8), (-2.1, 2.45), (0.05, 2.9)]
     let i = 0u64
     for char in ["a", "g", "w", "8", "@", ".", "}", "“"] {
         let (x, y) = shifts[i % 4]
         i += 1
         let clip = write_path(font.outline(std.text.decode_char(char, 0).c, FONT_SIZE)?, x, y)
-        let glyph = Glyph { height: 10.0, strokes: [Stroke { clip, pen: "M0,0", length: 0.0 }], x: 0.0, y: 0.0 }
-        glyph.align(char, font)?
+        let glyph = Glyph { char: std.text.decode_char(char, 0).c, name: "", height: 10.0, strokes: [Stroke { clip, pen: "M0,0", length: 0.0 }], x: 0.0, y: 0.0 }
+        glyph.align(char, font, mut desk)?
         assert close(glyph.x, -x, 0.051) && close(glyph.y, -y, 0.051)
     }
 }
 
 test "strokes of a neighbour are dropped" {
     let stranger = "<defs><path d=\"M-9,10h9v18h-9z\"/></defs><clipPath></clipPath><path d=\"M-5,10v18\"/>"
-    let glyph = Glyph.parse("a", BLOCK.replace("<defs>", "$stranger<defs>"))?
-    assert glyph.strokes.len() == 1 && glyph.strokes[0].pen == "M7,10v18"
+    let alphabet = Alphabet.new()
+    alphabet.learn("a", BLOCK.replace("<defs>", "$stranger<defs>"), mut Desk.new())?
+    assert alphabet.glyphs[0].strokes.len() == 1 && alphabet.glyphs[0].strokes[0].pen == "M7,10v18"
+}
+
+/// An ampersand can look nothing like the font's.
+test "letters do not wander off" {
+    let alphabet = Alphabet.new()
+    let far = "<svg viewBox=\"0 0 20 36.5\"><defs><path d=\"M2,-9h10v4h-10z\"/></defs><clipPath></clipPath><path d=\"M7,-9v4\"/></svg>"
+    alphabet.learn("a", far, mut Desk.new())?
+    assert alphabet.glyphs[0].x.abs() <= 3.25 && alphabet.glyphs[0].y.abs() <= 3.25
+}
+
+test "letters that are out of sight stay there" {
+    let alphabet = Alphabet.new()
+    for d in ["M200,200h10v10h-10z", "M100,5v0.001h0.001z"] {
+        alphabet.learn("a", BLOCK.replace("M2,10h10v18h-10z", d), mut Desk.new()) catch { Refused { .. } => {} }
+    }
+}
+
+/// Shapes may cross themselves, turn either way and leave the picture.
+test "shapes are filled like in an SVG" {
+    let desk = Desk.new()
+    let area = 0u64
+    for (d, want) in [
+        ("M0,0h10v10h-10z", 100u64), ("M0,0v10h10v-10z", 100), ("M0,0h10v10h-10zM2,2h6v6h-6z", 100), ("M0,0h10v10h-10zM2,2v6h6v-6z", 64)
+        ("M-100,-100h200v200h-200z", 70 * 70), ("M0,0L10,10L10,0L0,10z", 50), ("M5,5h0v3z", 0)
+    ] {
+        let b = Bitmap.new(20)
+        b.fill(bloodink.Path.parse(d)?, 0.0, mut desk.filler)
+        area = 0
+        for bits in b.bits { area += bits.popcount() }
+        assert close(area.to_f64() / 400.0, want.to_f64(), 0.6)
+    }
 }
 
 test "a drawing gets strokes, a timeline and its text" {
     let f = finished("<g><line fill=\"none\" stroke=\"#000000\" stroke-width=\"7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" x1=\"10\" y1=\"20\" x2=\"110\" y2=\"20\"/><text transform=\"matrix(1 0 0 1 50 60)\" fill=\"#ED1C24\" font-family=\"'PermanentMarker'\" font-size=\"30.74px\">Me &amp; i</text></g>")?
     // 20 * 100 ** 0.6
-    assert f.svg.contains("<path d=\"M10,20L110,20\" pathLength=\"1\" data-l=\"100\" stroke=\"#000000\" stroke-width=\"7\" data-t=\"0 317\"/>\n")
+    assert f.text().contains("<path d=\"M10,20L110,20\" pathLength=\"1\" data-l=\"100\" stroke=\"#000000\" stroke-width=\"7\" data-t=\"0 317\"/>\n")
     // Capitals are written in small letters, and stay what they are for people who copy them.
-    assert f.svg.contains("<tspan x=\"0\" y=\"0\">Me &amp; i</tspan>")
-    assert std.text.count(f.svg, "<use ") == 4
+    assert f.text().contains("<tspan x=\"0\" y=\"0\">Me &amp; i</tspan>")
+    assert std.text.count(f.text(), "<use ") == 4
     // A new pen takes 260 ms.
-    assert value_after(f.svg, "<use ", "data-t").starts_with("577 ")
+    assert value_after(f.text(), "<use ", "data-t").starts_with("577 ")
     assert f.pen == "#ED1C24" && f.width == "400" && f.height == "200"
     // One element for each letter, in one group for the color.
-    assert std.text.count(f.card, "<use ") == 4 && std.text.count(f.card, "<g fill=\"#ED1C24\">") == 1
-    assert !f.card.contains("data-") && !f.card.contains("pathLength")
+    assert std.text.count(f.card_text(), "<use ") == 4 && std.text.count(f.card_text(), "<g fill=\"#ED1C24\">") == 1
+    assert !f.card_text().contains("data-") && !f.card_text().contains("pathLength")
 }
 
 test "busy drawings take 8 seconds" {
     let line = "<line fill=\"none\" stroke=\"#000000\" x1=\"0\" y1=\"0\" x2=\"390\" y2=\"0\"/>"
-    let svg = finished(std.text.repeat(line, 40))?.svg
+    let svg = finished(std.text.repeat(line, 40))?.text()
     let drawing = bloodink.Drawing.parse(svg)?
     assert drawing.duration >= 7999 && drawing.duration <= 8001
 }
 
 test "shapes that are only filled can be animated" {
-    let svg = finished("<path fill=\"#009542\" d=\"M10,10h50v50h-50z\"/><path d=\"M10,10h50v50h-50z\"/>")?.svg
+    let svg = finished("<path fill=\"#009542\" d=\"M10,10h50v50h-50z\"/><path d=\"M10,10h50v50h-50z\"/>")?.text()
     assert svg.contains(" stroke=\"#009542\" fill=\"#009542\" stroke-width=\"0\"")
     let drawing = bloodink.Drawing.parse(svg)?
     assert drawing.strokes.len() == 2 && drawing.strokes[0].filled
@@ -148,18 +193,20 @@ test "shapes that are only filled can be animated" {
 
 test "space counts only where the file says so" {
     let text = "<text font-size=\"30.74\" font-family=\"'PermanentMarker'\">\n  a \n  b </text>"
-    let plain = finish("<svg width=\"400\" height=\"200\" viewBox=\"0 0 400 200\">$ERASER$text</svg>", "test", letters()?)?
-    assert plain.svg.contains(">a b</tspan>")
+    let plain = finish("<svg width=\"400\" height=\"200\" viewBox=\"0 0 400 200\">$ERASER$text</svg>")?
+    assert plain.text().contains(">a b</tspan>")
     // The second letter, with one space before it and with two.
-    let one = finished("<text font-size=\"30.74\">a b</text>")?.svg
-    let two = finished("<text font-size=\"30.74\">a  b</text>")?.svg
-    assert value_after(plain.svg, "href=\"#${identify("test")}-2q0\"", "x") == value_after(one, "href=\"#${identify("test")}-2q0\"", "x")
+    let one = finished("<text font-size=\"30.74\">a b</text>")?.text()
+    let two = finished("<text font-size=\"30.74\">a  b</text>")?.text()
+    assert value_after(plain.text(), "href=\"#${identify("test")}-2q0\"", "x") == value_after(one, "href=\"#${identify("test")}-2q0\"", "x")
     assert value_after(one, "href=\"#${identify("test")}-2q0\"", "x") != value_after(two, "href=\"#${identify("test")}-2q0\"", "x")
 }
 
 test "entities are read and written" {
     assert decode("a&amp;b &lt;&gt;&quot;&apos; &#233;&#x2019;")? == "a&b <>\"' é’"
-    assert escape("a&b <c>") == "a&amp;b &lt;c&gt;"
+    let out = std.bytes.Bytes.new()
+    push_escaped(mut out, "a&b <c>\u{a0}")
+    assert out.to_str()? == "a&amp;b &lt;c&gt;&nbsp;"
     for bad in ["&nope;", "&#0;", "&#xd800;", "&#12x;", "&#99999999999;"] {
         let result = try decode(bad)
         assert result.is_err()
@@ -219,6 +266,7 @@ test "all drawings are prepared, or none" {
         assert broken.is_none() && !std.sys.Fs.exists("d/ready/x=f(y).svg")? && std.sys.Fs.exists("d/ready/old.svg")?
         std.sys.write_text("d/source/about.svg", write)?
         prepare("d")?
+        assert !std.sys.Fs.exists("d/ready.new")?
         for file in ["x=f(y).svg", "about.svg", "index.json", "page.json"] { assert std.sys.Fs.exists("d/ready/$file")? }
         assert !std.sys.Fs.exists("d/ready/old.svg")?
         // Both are valid, and the site finds what it looks for.

@@ -85,11 +85,13 @@ fn Markup.find(m: Markup, d: [u8], name: str) -> Option<Span> {
     .None
 }
 
-/// The value of an attribute, tidied up, or an empty text.
-fn Markup.get(m: Markup, d: [u8], name: str) -> str {
-    let .Some(s) = m.find(d, name) else { return "" }
-    tidy(d[s.from..s.to])
+/// The value of an attribute as it is in the file, or nothing.
+fn Markup.raw(m: Markup, d: [u8], name: str) -> [u8] {
+    if m.find(d, name) is .Some(s) { d[s.from..s.to] } else { d[0..0] }
 }
+
+/// The value of an attribute, tidied up, or an empty text.
+fn Markup.get(m: Markup, d: [u8], name: str) -> str { tidy(m.raw(d, name)) }
 
 /// Refuses attributes that are not in `known`, a list with a space around every name. Leaving them out would make a
 /// drawing that looks different from the original.
@@ -100,35 +102,55 @@ fn Markup.only(m: Markup, d: [u8], known: str) fails { Refused } {
     }
 }
 
-/// Without space at the ends, and with a single one wherever there is any.
-fn tidy(d: [u8]) -> str {
-    let out = std.bytes.Bytes.with_capacity(d.len())
-    let gap = false
-    for c in d {
-        if is_space(c) {
-            gap = true
-            continue
-        }
-        if gap && out.len() > 0 { out.push_byte(' ') }
-        gap = false
-        out.push_byte(c)
+/// Adds text without space at its ends, and with a single one wherever there is any.
+fn push_tidy(mut out: std.bytes.Bytes, d: [u8]) {
+    let i = 0u64
+    let is_first = true
+    while i < d.len() {
+        while i < d.len() && is_space(d[i]) { i += 1 }
+        let from = i
+        while i < d.len() && !is_space(d[i]) { i += 1 }
+        if from == i { break }
+        if !is_first { out.push_byte(' ') }
+        is_first = false
+        out.push_bytes(d[from..i])
     }
+}
+
+/// The same as a text of its own.
+fn tidy(d: [u8]) -> str {
+    let (from, to) = (0u64, d.len())
+    while from < to && is_space(d[from]) { from += 1 }
+    while from < to && is_space(d[to - 1]) { to -= 1 }
+    // Most values are a word, which needs no memory.
+    let is_plain = true
+    for i in from..to { if is_space(d[i]) && (d[i] != ' ' || is_space(d[i + 1])) { is_plain = false } }
+    if is_plain { return std.text.from_utf8_lossy(d[from..to]) }
+    let out = std.bytes.Bytes.with_capacity(to - from)
+    push_tidy(mut out, d[from..to])
     out.into_str_lossy()
 }
 
 /// Exactly `out.len()` numbers, as precise as Chrome keeps them.
-fn read_numbers(text: str, mut out: [f32]) fails { Refused } {
-    let parts = [part.clone() for part in text.replace(",", " ").split(" ") if !part.is_empty()]
-    if parts.len() != out.len() { fail Refused { why: "the numbers in \"$text\"" } }
-    for i in 0..parts.len() {
-        out[i] = (std.num.parse_f64(parts[i]) catch { std.Malformed { .. } => { fail Refused { why: "the numbers in \"$text\"" } } }).to_f32()
-        if !out[i].is_finite() { fail Refused { why: "the numbers in \"$text\"" } }
+fn read_numbers(text: [u8], mut out: [f32]) fails { Refused } {
+    let i = 0u64
+    let count = 0u64
+    loop {
+        while i < text.len() && (is_space(text[i]) || text[i] == ',') { i += 1 }
+        if i == text.len() { break }
+        let from = i
+        while i < text.len() && !is_space(text[i]) && text[i] != ',' { i += 1 }
+        let number = std.num.parse_f64(std.text.from_utf8_lossy(text[from..i])) ?? std.f64.NAN
+        if count == out.len() || !number.to_f32().is_finite() { fail Refused { why: "the numbers in \"${tidy(text)}\"" } }
+        out[count] = number.to_f32()
+        count += 1
     }
+    if count != out.len() { fail Refused { why: "the numbers in \"${tidy(text)}\"" } }
 }
 
 /// A single number, which may be in pixels.
 fn Markup.number(m: Markup, d: [u8], name: str) -> f32 fails { Refused } {
-    let text = m.get(d, name)
+    let text = m.raw(d, name)
     let end = if text.ends_with("px") { text.len() - 2 } else { text.len() }
     let out = [0.0f32; 1]
     read_numbers(text[..end], mut out)?
@@ -167,4 +189,12 @@ fn decode(d: [u8]) -> str fails { Refused } {
 }
 
 /// The other way around, for text between tags.
-fn escape(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\u{a0}", "&nbsp;") }
+fn push_escaped(mut out: std.bytes.Bytes, text: str) {
+    for char in text.chars() {
+        if char == '&' { out.push_str("&amp;") }
+        else if char == '<' { out.push_str("&lt;") }
+        else if char == '>' { out.push_str("&gt;") }
+        else if char == 0xa0 { out.push_str("&nbsp;") }
+        else { let _ = out.push_scalar(char) }
+    }
+}

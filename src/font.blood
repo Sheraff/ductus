@@ -6,10 +6,11 @@ namespace ductus
 struct Font {
     /// Font units in the size of a letter.
     units: i64
-    /// Which glyph stands for a character of the basic plane.
-    glyphs: Map<u32, u64>
-    /// How far a pair moves together, by `left << 16 | right`.
-    kerning: Map<u32, i64>
+    /// The ranges of characters.
+    ranges: u64
+    /// The pairs that move together, in order, and how many there are.
+    pairs: u64
+    pair_count: u64
     outlines: u64
     offsets: u64
     long_offsets: bool
@@ -30,43 +31,51 @@ priv fn table(name: str) -> u64 {
 }
 
 fn Font.open() -> Font {
-    let (head, hhea) = (table("head"), table("hhea"))
-    let font = Font {
-        units: u16_at(head + 18).to_i64(), glyphs: Map.new(), kerning: Map.new(), outlines: table("glyf"), offsets: table("loca")
-        long_offsets: u16_at(head + 50) == 1, widths: table("hmtx"), width_count: u16_at(hhea + 34)
-    }
-    let cmap = table("cmap")
+    let (head, cmap) = (table("head"), table("cmap"))
+    let ranges = cmap
     for i in 0..u16_at(cmap + 2) {
         let at = cmap + u32_at(cmap + 8 + i * 8)
-        if u16_at(at) == 4 {
-            font.read_characters(at)
-            break
-        }
+        if u16_at(at) == 4 { ranges = at }
     }
     // One table of pairs is all that this font has.
-    let kern = table("kern") + 4
-    for i in 0..u16_at(kern + 6) {
-        let at = kern + 14 + i * 6
-        font.kerning.insert(std.bytes.load_u32_be(FONT, at), i16_at(at + 4))
+    let pairs = table("kern") + 4
+    Font {
+        units: u16_at(head + 18).to_i64(), ranges, pairs: pairs + 14, pair_count: u16_at(pairs + 6), outlines: table("glyf")
+        offsets: table("loca"), long_offsets: u16_at(head + 50) == 1, widths: table("hmtx"), width_count: u16_at(table("hhea") + 34)
     }
-    font
 }
 
-/// Ranges of characters, each with a shift or a list of glyphs.
-priv fn Font.read_characters(mut font: Font, at: u64) {
-    let size = u16_at(at + 6)
-    let (ends, starts, shifts, lists) = (at + 14, at + 16 + size, at + 16 + size * 2, at + 16 + size * 3)
+/// Which glyph stands for a character. Every range has a shift or a list of glyphs.
+priv fn Font.glyph(font: Font, char: u32) -> u64 fails { Refused } {
+    let size = u16_at(font.ranges + 6)
+    let (ends, starts) = (font.ranges + 14, font.ranges + 16 + size)
+    let (shifts, lists) = (starts + size, starts + size * 2)
     for i in 0..size / 2 {
-        let list = lists + i * 2
+        if u16_at(ends + i * 2) < char.to_u64() { continue }
         let start = u16_at(starts + i * 2)
-        for char in start..=u16_at(ends + i * 2) {
-            if char == 0xffff { continue }
-            let glyph = char
-            if u16_at(list) != 0 { glyph = u16_at(list + u16_at(list) + (char - start) * 2) }
-            if u16_at(list) == 0 || glyph != 0 { glyph = (glyph + u16_at(shifts + i * 2)) % 0x10000 }
-            if glyph != 0 { font.glyphs.insert(char.to_u32(), glyph) }
-        }
+        if start > char.to_u64() || char == 0xffff { break }
+        let glyph = char.to_u64()
+        let list = lists + i * 2
+        if u16_at(list) != 0 { glyph = u16_at(list + u16_at(list) + (glyph - start) * 2) }
+        if u16_at(list) == 0 || glyph != 0 { glyph = (glyph + u16_at(shifts + i * 2)) % 0x10000 }
+        if glyph == 0 { break }
+        return glyph
     }
+    fail Refused { why: "\"${std.text.from_scalar(char)}\", which the font does not have" }
+}
+
+/// How far a pair moves together, in font units.
+priv fn Font.kerning(font: Font, left: u64, right: u64) -> i64 {
+    let pair = left << 16 | right
+    let (low, high) = (0u64, font.pair_count)
+    while low < high {
+        let middle = (low + high) / 2
+        let at = font.pairs + middle * 6
+        let here = u32_at(at)
+        if here == pair { return i16_at(at + 4) }
+        if here < pair { low = middle + 1 } else { high = middle }
+    }
+    0
 }
 
 priv fn Font.width(font: Font, glyph: u64) -> i64 { u16_at(font.widths + std.num.min(glyph, font.width_count - 1) * 4).to_i64() }
@@ -76,36 +85,43 @@ priv fn Font.width(font: Font, glyph: u64) -> i64 { u16_at(font.widths + std.num
 /// This is how Chrome 159 does it on Linux, because the letters of all existing drawings are where it put them: sizes
 /// are cut to hundredths of a pixel for its cache of fonts, and then to 64ths by FreeType. HarfBuzz gives each letter
 /// of a pair one half of their kerning.
-fn Font.pens(font: Font, text: str, size: f32, spacing: f32) -> Vec<f32> fails { Refused } {
-    if text.is_empty() { return [0.0] }
+fn Font.pens(font: Font, text: str, size: f32, spacing: f32, mut pens: Vec<f32>) fails { Refused } {
+    pens.clear()
+    pens.push(0.0)
+    if text.is_empty() { return }
     if size <= 0.0 { fail Refused { why: "text without a size" } }
     // In pixels, and far more than anyone can see.
     if size > 10000.0 { fail Refused { why: "text of this size" } }
-    let glyphs: Vec<u64> = []
-    for char in text.chars() {
-        let .Some(glyph) = font.glyphs.lookup(char) else { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the font does not have" } }
-        glyphs.push(glyph)
-    }
     let cut = ((size * 100.0).floor().to_f64() / 100.0).to_f32().to_f64()
     let steps = (cut * 64.0).to_i64()
     let scale = ((cut * 65536.0).to_i64() << 16) / font.units
-    // In 65536ths of a pixel.
-    let widths = [font.width(glyph) * steps * 1024 / font.units for glyph in glyphs]
-    for i in 1..glyphs.len() {
-        let .Some(units) = font.kerning.lookup((glyphs[i - 1] << 16 | glyphs[i]).to_u32()) else { continue }
-        let kerning = (units * scale + 32768) >> 16
-        widths[i - 1] += kerning >> 1
-        widths[i] += kerning - (kerning >> 1)
+    let pen: f32 = 0.0
+    // The letter before, and how wide it is, in 65536ths of a pixel.
+    let left: Option<u64> = .None
+    let width: i64 = 0
+    for char in text.chars() {
+        let glyph = font.glyph(char)?
+        let own = font.width(glyph) * steps * 1024 / font.units
+        if left is .Some(before) {
+            let units = font.kerning(before, glyph)
+            if units != 0 {
+                let kerning = (units * scale + 32768) >> 16
+                width += kerning >> 1
+                own += kerning - (kerning >> 1)
+            }
+            pen += (width.to_f64() / 65536.0).to_f32() + spacing
+            pens.push(pen)
+        }
+        left = .Some(glyph)
+        width = own
     }
-    let pens: Vec<f32> = [0.0]
-    for i in 0..widths.len() { pens.push(pens[i] + ((widths[i].to_f64() / 65536.0).to_f32() + spacing)) }
-    pens
+    pens.push(pen + ((width.to_f64() / 65536.0).to_f32() + spacing))
 }
 
 /// The shape of a character, with `size` pixels to the font's units and the origin at the start of its line.
 fn Font.outline(font: Font, char: u32, size: f64) -> bloodink.Path fails { Refused } {
     let path = bloodink.Path { steps: [], points: [] }
-    let .Some(glyph) = font.glyphs.lookup(char) else { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the font does not have" } }
+    let glyph = font.glyph(char)?
     let from = if font.long_offsets { u32_at(font.offsets + glyph * 4) } else { u16_at(font.offsets + glyph * 2) * 2 }
     let to = if font.long_offsets { u32_at(font.offsets + glyph * 4 + 4) } else { u16_at(font.offsets + glyph * 2 + 2) * 2 }
     if from == to { return path }

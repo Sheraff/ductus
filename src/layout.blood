@@ -48,26 +48,25 @@ fn Matrix.zoom(m: Matrix, screen: f64) -> f32 {
     ((a * a + b * b + c * c + d * d) / 2.0).sqrt().to_f32()
 }
 
-/// The starting point of every character of every run.
+/// The starting points of all characters, run after run.
 ///
 /// All runs are first set on one line, as if they had no starting points, and then each is moved to its own. The way
 /// there costs some precision, and that decides now and then how a position is rounded.
-fn place_runs(font: Font, runs: [Run], zoom: f32) -> Vec<Vec<Spot>> fails { Refused } {
-    let all: Vec<Vec<Spot>> = []
+fn place_runs(font: Font, runs: [Run], zoom: f32, mut spots: Vec<Spot>, mut pens: Vec<f32>) fails { Refused } {
+    spots.clear()
     let back = 1.0 / zoom
     let line = 0.0f64
     for run in runs {
-        let pens = font.pens(run.text, run.size * zoom, run.spacing * zoom)?
+        font.pens(run.text, run.size * zoom, run.spacing * zoom, mut pens)?
         let shift = 0.0f32
         let y = 0.0f32
         if run.start is .Some(start) {
             shift = start.x * zoom - line.to_f32()
             y = start.y * zoom * back
         }
-        all.push([
-            Spot { x: ((line + snap(pens[i].to_f64())).to_f32() + shift) * back, y } for i in 0..pens.len() - 1
-        ])
+        for i in 0..pens.len() - 1 {
+            spots.push(Spot { x: ((line + snap(pens[i].to_f64())).to_f32() + shift) * back, y })
+        }
         line += snap(pens[pens.len() - 1].to_f64())
     }
-    all
 }

@@ -9,19 +9,19 @@ ductus DRAWINGS
 ```
 
 It reads `source`, `alphabet` and `list.tsv` in that folder, and writes `ready`: a finished SVG of each drawing, and
-`index.json` and `page.json` for the site. Nothing is written unless all drawings can be finished. SVGs in `ready` that are no
-longer on the list are removed.
+`index.json` and `page.json` for the site. Everything goes to `ready.new` first, which takes the place of
+`ready` when all drawings are finished.
 
 The *ductus* of a letter is the order and direction of the strokes it is written with.
 
 ## Speed
 
-All 194 drawings, on a busy Ryzen 9 9955HX:
+All 194 drawings, on a Ryzen 9 9955HX:
 
 | | With Chrome | Ductus |
 |---|---|---|
-| Time | 6.3 s | 0.3 s |
-| Peak memory, all processes | 752 MB | 30 MB |
+| Time | 3.4 s | 0.04 s |
+| Peak memory, all processes | 752 MB | 2.3 MB |
 
 ## How it works
 
@@ -30,11 +30,11 @@ All 194 drawings, on a busy Ryzen 9 9955HX:
   a pixel, splits the kerning of a pair between both letters, and snaps them to 64ths of a pixel on a page that is 1264
   pixels wide.
 - **Letters** (`src/alphabet.blood`) are moved to where they cover most of the font's own. Both are compared as bitmaps with
-  one bit per pixel: first small, to find about where they fit, then large, to find it to a 20th of a unit.
+  one bit per pixel, 64 at a time: first small, to find about where they fit, then large, to find it to a 20th of a unit.
 - **The timeline and the files** are in `src/finish.blood` and `src/site.blood`.
 
-The font is part of the program (`src/font_data.blood`). The shapes of letters are rasterized by
-[Bloodink](https://github.com/Sheraff/bloodink), which is a dependency.
+The font is part of the program (`src/font_data.blood`), and looked up right there. Drawings are finished one at a time in
+the same few buffers. Path data is read by [Bloodink](https://github.com/Sheraff/bloodink), which is a dependency.
 
 ## Compared with Chrome
 

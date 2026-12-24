@@ -51,57 +51,108 @@ priv fn is_date(text: str) -> bool {
     true
 }
 
-priv fn quote(text: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(text.len() + 2)
+/// What the site knows about all drawings: index.json, and page.json for the server to put inside the page.
+struct Site {
+    index: std.bytes.Bytes
+    /// Every drawing without its masks, timing and text.
+    cards: std.bytes.Bytes
+    /// The drawings that can greet a visitor: the latest one, and the latest of each tag. The page has their complete files.
+    greetings: Vec<str>
+    priv greeted: Set<str>
+    /// All letters in the order of their first use.
+    letters: Vec<u64>
+}
+
+fn Site.new() -> Site {
+    Site { index: std.bytes.Bytes.new(), cards: std.bytes.Bytes.new(), greetings: [], greeted: Set.new(), letters: [] }
+}
+
+priv fn push_field(mut out: std.bytes.Bytes, name: str, text: str) {
+    out.push_str(",\"")
+    out.push_str(name)
+    out.push_str("\":")
     std.json.push_str(mut out, text)
-    out.into_str_lossy()
 }
 
-priv fn Finished.facts(f: Finished) -> str { "\"width\":${f.width},\"height\":${f.height},\"pen\":${quote(f.pen)}" }
-
-/// What the site knows about each drawing without opening its file.
-fn write_index(entries: [Entry], drawings: [Finished], about: Finished) -> str {
-    let lines: Vec<str> = []
-    for i in 0..entries.len() {
-        let e = entries[i]
-        let tags = std.text.join([quote(tag) for tag in e.tags], ",")
-        let source = if e.source.is_empty() { "" } else { ",\"source\":${quote(e.source)}" }
-        let credit = if e.author.is_empty() { "" } else { ",\"credit\":{\"text\":${quote(e.text)},\"author\":${quote(e.author)}$source}" }
-        lines.push("{\"name\":${quote(e.name)},\"release\":${quote(e.release)},\"tags\":[$tags]$credit,\"featured\":${e.featured},${drawings[i].facts()}}")
-    }
-    "{\"about\":{${about.facts()}},\"drawings\":[\n${std.text.join(lines, ",\n")}\n]}\n"
+fn push_facts(mut out: std.bytes.Bytes, d: Drawing) {
+    out.push_str("\"width\":")
+    out.push_str(d.width)
+    out.push_str(",\"height\":")
+    out.push_str(d.height)
+    push_field(mut out, "pen", d.pen)
 }
 
-/// What the server puts inside the page: the shapes of all letters, every card, and the complete files of the drawings
-/// that can greet a visitor, which are the latest one and the latest of each tag.
-fn write_page(entries: [Entry], drawings: [Finished], about: Finished) -> str {
-    let shapes: Map<str, Vec<str>> = Map.new()
-    let cards: Vec<str> = []
-    let greetings: Vec<str> = []
-    let greeted: Set<str> = Set.new()
-    for i in 0..=entries.len() {
-        let is_about = i == entries.len()
-        let drawing = if is_about { about } else { drawings[i] }
-        let name: str = if is_about { "about" } else { entries[i].name.clone() }
-        for (letter, shape) in drawing.letters {
-            let known = shapes.get(letter) ?? []
-            if !known.contains(shape) {
-                known.push(shape.clone())
-                shapes.insert(letter.clone(), known)
-            }
-        }
-        cards.push("\t\t${quote(name)}: ${quote(drawing.card)}")
-        if is_about { continue }
-        let is_new = greeted.is_empty()
-        greeted.insert("")
-        for tag in entries[i].tags { if greeted.insert(tag.clone()) { is_new = true } }
-        if is_new {
-            // The same drawing can be on the board too, and names must be unique in a page.
-            let id = identify(name)
-            greetings.push("\t\t${quote(name)}: ${quote(drawing.svg.trim().replace("$id-", "in-$id-"))}")
-        }
+/// Adds the next drawing. The one about the site comes last, and is not on the list.
+fn Site.add_card(mut s: Site, name: str, d: Drawing) {
+    for letter in d.letters { if !s.letters.contains(letter) { s.letters.push(letter) } }
+    s.cards.push_str(if s.cards.is_empty() { "\t\t" } else { ",\n\t\t" })
+    std.json.push_str(mut s.cards, name)
+    s.cards.push_str(": ")
+    std.json.push_str_bytes(mut s.cards, d.card)
+}
+
+fn Site.add(mut s: Site, e: Entry, d: Drawing) {
+    s.index.push_str(if s.index.is_empty() { "{\"name\":" } else { ",\n{\"name\":" })
+    std.json.push_str(mut s.index, e.name)
+    push_field(mut s.index, "release", e.release)
+    s.index.push_str(",\"tags\":[")
+    for i in 0..e.tags.len() {
+        if i > 0 { s.index.push_byte(',') }
+        std.json.push_str(mut s.index, e.tags[i])
     }
-    let alphabet = ""
-    shapes.for_each { letter, parts => alphabet.push("<path id=\"l$letter\" d=\"${std.text.join(parts, "")}\"/>") }
-    "{\n\t\"alphabet\": ${quote(alphabet)},\n\t\"cards\": {\n${std.text.join(cards, ",\n")}\n\t},\n\t\"greetings\": {\n${std.text.join(greetings, ",\n")}\n\t}\n}\n"
+    s.index.push_str("]")
+    if !e.author.is_empty() {
+        s.index.push_str(",\"credit\":{\"text\":")
+        std.json.push_str(mut s.index, e.text)
+        push_field(mut s.index, "author", e.author)
+        if !e.source.is_empty() { push_field(mut s.index, "source", e.source) }
+        s.index.push_str("}")
+    }
+    s.index.push_str(if e.featured { ",\"featured\":true," } else { ",\"featured\":false," })
+    push_facts(mut s.index, d)
+    s.index.push_str("}")
+    s.add_card(e.name, d)
+
+    let is_new = s.greeted.insert("")
+    for tag in e.tags { if s.greeted.insert(tag.clone()) { is_new = true } }
+    if is_new { s.greetings.push(e.name.clone()) }
+}
+
+/// Adds a finished drawing to the page. The same one can be on the board too, and names must be unique in a page.
+fn push_greeting(mut out: std.bytes.Bytes, name: str, svg: [u8]) {
+    out.push_str("\t\t")
+    std.json.push_str(mut out, name)
+    out.push_str(": ")
+    let id = "${identify(name)}-"
+    let renamed = std.bytes.Bytes.with_capacity(svg.len() + svg.len() / 8)
+    let at = 0u64
+    loop {
+        let next = std.bytes.find(svg, at, svg.len(), id)
+        renamed.push_bytes(svg[at..next])
+        if next == svg.len() { break }
+        renamed.push_str("in-")
+        renamed.push_str(id)
+        at = next + id.len()
+    }
+    // The line break at the end stays out.
+    std.json.push_str_bytes(mut out, renamed.view_range(0, renamed.len() - 1))
+}
+
+/// The shapes of all letters that are used, which the cards share.
+fn Site.push_alphabet(s: Site, mut out: std.bytes.Bytes, alphabet: Alphabet) {
+    let shapes = std.bytes.Bytes.new()
+    for letter in s.letters {
+        let glyph = alphabet.glyphs[letter]
+        shapes.push_str("<path id=\"l")
+        shapes.push_str(glyph.name)
+        shapes.push_str("\" d=\"")
+        for i in 0..glyph.strokes.len() {
+            // Two strokes of a letter can share a mask.
+            let is_new = true
+            for j in 0..i { if glyph.strokes[j].clip == glyph.strokes[i].clip { is_new = false } }
+            if is_new { shapes.push_str(glyph.strokes[i].clip) }
+        }
+        shapes.push_str("\"/>")
+    }
+    std.json.push_str_bytes(mut out, shapes)
 }

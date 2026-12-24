@@ -7,15 +7,10 @@ priv const USAGE: str = """
 
 struct Stop { text: str, code: u8 }
 
-priv fn read_export(path: str, name: str, alphabet: Alphabet) -> Finished needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
-    finish(std.sys.Fs.read(path)?, name, alphabet) catch {
-        Refused { why } => { fail Stop { text: "$path: cannot use $why", code: 1 } },
-        _ => ?,
-    }
-}
-
 priv fn read_letters(folder: str) -> Alphabet needs { std.sys.Fs } fails { Stop, Refused, std.sys.IoError } {
     let alphabet = Alphabet.new()
+    let desk = Desk.new()
+    let data = std.bytes.Bytes.new()
     let path = std.path.join(folder, "characters.json")
     let names = std.sys.Fs.read(path)?
     try {
@@ -23,7 +18,9 @@ priv fn read_letters(folder: str) -> Alphabet needs { std.sys.Fs } fails { Stop,
         while c.next_field()? is .Some(field) {
             let file = std.text.from_utf8_lossy(field.key_raw)
             let char: str = field.value.as_str()?
-            alphabet.learn(char, std.sys.Fs.read(std.path.join(folder, "$file.svg"))?)?
+            data.clear()
+            std.sys.Fs.read_into(std.path.join(folder, "$file.svg"), mut data)?
+            alphabet.learn(char, data, mut desk)?
         }
     } catch {
         std.json.Bad { .. } => { fail Stop { text: "$path: is not a list of characters", code: 1 } },
@@ -32,35 +29,85 @@ priv fn read_letters(folder: str) -> Alphabet needs { std.sys.Fs } fails { Stop,
     alphabet
 }
 
-/// Makes everything the site needs. Nothing is written before all drawings are finished.
+/// Finishes one export, and writes it.
+priv fn convert(folder: str, ready: str, name: str, alphabet: Alphabet, mut data: std.bytes.Bytes, mut drawing: Drawing) needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let path = std.path.join(folder, "source/$name.svg")
+    data.clear()
+    std.sys.Fs.read_into(path, mut data)?
+    drawing.finish(data, name, alphabet) catch {
+        Refused { why } => { fail Stop { text: "$path: cannot use $why", code: 1 } },
+    }
+    let file = std.sys.Fs.open(std.path.join(ready, "$name.svg"), .CreateNew)?
+    let result = try std.sys.Fs.write_all(file, drawing.svg)
+    std.sys.Fs.close(move file)?
+    result?
+}
+
+/// Makes everything the site needs. It goes to a new folder, which takes the place of the old one when all is done.
 fn prepare(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, Refused, std.sys.IoError } {
-    let alphabet = read_letters(std.path.join(folder, "alphabet"))?
     let entries = read_list(std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join(folder, "list.tsv"))?))?
     let ids: Set<str> = Set.new()
-    let files: Set<str> = Set.new()
-    let drawings: Vec<Finished> = []
     for entry in entries {
         if !ids.insert(identify(entry.name)) { fail Stop { text: "${entry.name}: another drawing has the same id", code: 1 } }
-        drawings.push(read_export(std.path.join(folder, "source/${entry.name}.svg"), entry.name, alphabet)?)
     }
-    let about = read_export(std.path.join(folder, "source/about.svg"), "about", alphabet)?
-
+    let alphabet = read_letters(std.path.join(folder, "alphabet"))?
     let ready = std.path.join(folder, "ready")
-    std.sys.Fs.make_dir_all(ready)?
-    for i in 0..entries.len() { put(ready, "${entries[i].name}.svg", drawings[i].svg, mut files)? }
-    put(ready, "about.svg", about.svg, mut files)?
-    put(ready, "index.json", write_index(entries, drawings, about), mut files)?
-    put(ready, "page.json", write_page(entries, drawings, about), mut files)?
-    // Drawings that are no longer on the list.
-    for entry in std.sys.Fs.list(ready)? {
-        if entry.name.ends_with(".svg") && !files.contains(entry.name) { std.sys.Fs.remove_tree(std.path.join(ready, entry.name))? }
-    }
+    let next = std.path.join(folder, "ready.new")
+    std.sys.Fs.remove_tree(next)?
+    std.sys.Fs.create_dir(next)?
+    errdefer give_up(next)
+    fill(folder, next, entries, alphabet)?
+    std.sys.Fs.remove_tree(ready)?
+    std.sys.Fs.rename(next, ready)?
     std.sys.Stdio.write_out("${entries.len()} drawings\n")?
 }
 
-priv fn put(folder: str, name: str, text: str, mut files: Set<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.write_atomic(std.path.join(folder, name), text)?
-    let _ = files.insert(name.clone())
+priv fn give_up(folder: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(folder) }
+
+priv fn fill(folder: str, ready: str, entries: [Entry], alphabet: Alphabet) needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let site = Site.new()
+    let drawing = Drawing.new()
+    let data = std.bytes.Bytes.new()
+    for entry in entries {
+        convert(folder, ready, entry.name, alphabet, mut data, mut drawing)?
+        site.add(entry, drawing)
+    }
+    convert(folder, ready, "about", alphabet, mut data, mut drawing)?
+    site.add_card("about", drawing)
+    data.clear()
+    data.push_str("{\"about\":{")
+    push_facts(mut data, drawing)
+    data.push_str("},\"drawings\":[\n")
+    data.push_bytes(site.index)
+    data.push_str("\n]}\n")
+    std.sys.Fs.write_atomic(std.path.join(ready, "index.json"), data)?
+
+    let page = std.sys.Fs.open(std.path.join(ready, "page.json"), .CreateNew)?
+    let result = try write_page(page, ready, site, alphabet, mut data)
+    std.sys.Fs.close(move page)?
+    result?
+}
+
+/// Writes what the server puts inside the page. The drawings that greet a visitor are copied from their own files.
+priv fn write_page(file: std.os.Fd, ready: str, site: Site, alphabet: Alphabet, mut data: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n\t\"alphabet\": ")
+    site.push_alphabet(mut out, alphabet)
+    out.push_str(",\n\t\"cards\": {\n")
+    std.sys.Fs.write_all(file, out)?
+    std.sys.Fs.write_all(file, site.cards)?
+    out.clear()
+    out.push_str("\n\t},\n\t\"greetings\": {\n")
+    for i in 0..site.greetings.len() {
+        data.clear()
+        std.sys.Fs.read_into(std.path.join(ready, "${site.greetings[i]}.svg"), mut data)?
+        if i > 0 { out.push_str(",\n") }
+        push_greeting(mut out, site.greetings[i], data)
+        std.sys.Fs.write_all(file, out)?
+        out.clear()
+    }
+    out.push_str("\n\t}\n}\n")
+    std.sys.Fs.write_all(file, out)?
 }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {

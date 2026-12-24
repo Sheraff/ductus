@@ -8,6 +8,9 @@ const FONT_SIZE: f64 = 30.74
 struct Stroke { clip: str, pen: str, length: f64 }
 
 struct Glyph {
+    char: u32
+    /// What it is called in the finished drawings.
+    name: str
     height: f64
     strokes: Vec<Stroke>
     /// How far the drawn letter sits from the font's.
@@ -16,28 +19,39 @@ struct Glyph {
 }
 
 /// The alphabet's own names for characters the font has several shapes of.
-fn same_shape(char: u32) -> str {
+fn same_shape(char: u32) -> u32 {
     match char {
-        0x2018 | 0x2019 => "'",
-        0x201d => "\"",
-        _ => std.text.lower(std.text.from_scalar(char)),
+        0x2018 | 0x2019 => '\'',
+        0x201d => '"',
+        _ => if char < 128 { std.text.ascii_lower(char.to_u8()).to_u32() } else { std.text.decode_char(std.text.lower(std.text.from_scalar(char)), 0).c },
     }
 }
 
-/// A line, a polyline or a path, as path data.
-fn Markup.way(m: Markup, d: [u8]) -> str {
+/// Adds a line, a polyline or a path as path data.
+fn Markup.push_way(m: Markup, d: [u8], mut out: std.bytes.Bytes) {
     if m.is(d, "line") {
-        "M${m.get(d, "x1")},${m.get(d, "y1")}L${m.get(d, "x2")},${m.get(d, "y2")}"
+        for (mark, name) in [("M", "x1"), (",", "y1"), ("L", "x2"), (",", "y2")] {
+            out.push_str(mark)
+            push_tidy(mut out, m.raw(d, name))
+        }
     } else if m.is(d, "polyline") {
-        "M${m.get(d, "points")}"
+        out.push_str("M")
+        push_tidy(mut out, m.raw(d, "points"))
     } else {
-        m.get(d, "d")
+        push_tidy(mut out, m.raw(d, "d"))
     }
+}
+
+priv fn Markup.way(m: Markup, d: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    m.push_way(d, mut out)
+    out.into_str_lossy()
 }
 
 /// Reads a letter that still needs a place: the shapes in `<defs>` are masks, and what follows each is the stroke behind it.
 fn Glyph.parse(char: str, d: [u8]) -> Glyph fails { Refused } {
-    let glyph = Glyph { height: 0.0, strokes: [], x: 0.0, y: 0.0 }
+    let code: u32 = if char.is_empty() { 0 } else { std.text.decode_char(char, 0).c }
+    let glyph = Glyph { char: code, name: base36(code.to_u64()), height: 0.0, strokes: [], x: 0.0, y: 0.0 }
     let m = Markup.new()
     let clip = ""
     let in_defs = false
@@ -60,7 +74,6 @@ fn Glyph.parse(char: str, d: [u8]) -> Glyph fails { Refused } {
             }
         }
     }
-    glyph.drop_strangers(char)?
     if glyph.height <= 0.0 || glyph.strokes.is_empty() { fail Refused { why: "the letter \"$char\", which has no strokes" } }
     glyph
 }
@@ -76,8 +89,8 @@ priv const SIDE: u64 = 70
 priv const LEFT: u64 = 16
 priv const BASELINE: u64 = 42
 
-/// One bit per pixel that is at least half covered.
-priv struct Bitmap {
+/// One bit per pixel whose middle is inside a shape.
+struct Bitmap {
     /// Pixels in a unit.
     scale: u64
     side: u64
@@ -91,37 +104,121 @@ priv struct Bitmap {
     end: u64
 }
 
-priv fn Bitmap.new(scale: u64) -> Bitmap {
+fn Bitmap.new(scale: u64) -> Bitmap {
     let side = SIDE * scale
     let words = (side + 63) / 64
     Bitmap { scale, side, words, bits: std.Vec.filled(side * words, 0u64), from: side, to: 0, first: words, end: 0 }
 }
 
-/// Adds a shape, `y` units further down.
-priv fn Bitmap.fill(mut b: Bitmap, path: bloodink.Path, y: f64) {
-    let trail = bloodink.Trail.new()
-    let cover = bloodink.Cover.new()
-    let scale = b.scale.to_f64()
-    trail.follow(path, bloodink.Transform { a: scale, x: LEFT.to_f64() * scale, y: (BASELINE.to_f64() + y) * scale })
-    cover.fill(trail)
-    for row in 0..cover.height {
-        let down = cover.top + row.to_i64()
-        if down < 0 || down >= b.side.to_i64() { continue }
-        for column in 0..cover.width {
-            let right = cover.left + column.to_i64()
-            if cover.alpha[row * cover.width + column] < 128 || right < 0 || right >= b.side.to_i64() { continue }
-            b.set(right.to_u64(), down.to_u64())
-        }
-    }
+priv fn Bitmap.clear(mut b: Bitmap) {
+    if b.from < b.to { std.slice.fill(mut b.bits.items.slice_mut(b.from * b.words, b.to * b.words), 0) }
+    b.from = b.side
+    b.to = 0
+    b.first = b.words
+    b.end = 0
 }
 
-priv fn Bitmap.set(mut b: Bitmap, x: u64, y: u64) {
-    let word = x / 64
-    b.bits[y * b.words + word] |= 1u64 << (x % 64)
-    b.from = std.num.min(b.from, y)
-    b.to = std.num.max(b.to, y + 1)
-    b.first = std.num.min(b.first, word)
-    b.end = std.num.max(b.end, word + 1)
+/// What it takes to compare letters, made once and used for all of them.
+struct Desk { small: Pair, large: Pair, filler: Filler }
+
+struct Filler { trail: bloodink.Trail, counts: Vec<u32>, crossings: Vec<i32> }
+
+priv struct Pair { font: Bitmap, letter: Bitmap, moved: Bitmap }
+
+priv fn Pair.new(scale: u64) -> Pair { Pair { font: Bitmap.new(scale), letter: Bitmap.new(scale), moved: Bitmap.new(scale) } }
+
+fn Desk.new() -> Desk {
+    Desk { small: Pair.new(SMALL), large: Pair.new(LARGE), filler: Filler { trail: bloodink.Trail.new(), counts: [], crossings: [] } }
+}
+
+/// The rows whose middle is between two heights.
+@inline
+priv fn rows_between(a: f32, b: f32, side: u64) -> (u64, u64) {
+    // Conversions stop at zero, so what is above the picture ends up at its edge.
+    let (one, other) = ((a - 0.5).ceil().to_u64(), (b - 0.5).ceil().to_u64())
+    (std.num.min(std.num.min(one, other), side), std.num.min(std.num.max(one, other), side))
+}
+
+/// Adds a shape, `y` units further down. Every line of its outline is asked where it crosses the middle of each row, and
+/// what lies between those places is filled a word at a time.
+fn Bitmap.fill(mut b: Bitmap, path: bloodink.Path, y: f64, mut filler: Filler) {
+    let scale = b.scale.to_f64()
+    filler.trail.follow(path, bloodink.Transform { a: scale, x: LEFT.to_f64() * scale, y: (BASELINE.to_f64() + y) * scale })
+    let t = filler.trail
+    let (xs, ys): ([f32], [f32]) = (t.xs, t.ys)
+    let side = b.side
+    filler.counts.clear()
+    for _ in 0..side + 2 { filler.counts.push(0) }
+    let count: [u32] = filler.counts.items.slice_mut(0, side + 2)
+    for shape in 0..t.closed.len() {
+        let (from, to) = (t.starts[shape], t.starts[shape + 1])
+        if to - from < 3 { continue }
+        let last = to - 1
+        for i in from..to {
+            let (top, bottom) = rows_between(ys[last], ys[i], side)
+            for row in top..bottom { count[row + 2] += 1 }
+            last = i
+        }
+    }
+    for row in 2..side + 2 { count[row] += count[row - 1] }
+    let total = count[side + 1].to_u64()
+    if total == 0 { return }
+    filler.crossings.clear()
+    for _ in 0..total { filler.crossings.push(0) }
+    let places: [i32] = filler.crossings.items.slice_mut(0, total)
+    let right = side.to_f32()
+    for shape in 0..t.closed.len() {
+        let (from, to) = (t.starts[shape], t.starts[shape + 1])
+        if to - from < 3 { continue }
+        let last = to - 1
+        for i in from..to {
+            let (top, bottom) = rows_between(ys[last], ys[i], side)
+            if top < bottom {
+                let slope = (xs[i] - xs[last]) / (ys[i] - ys[last])
+                let way = if ys[i] > ys[last] { 1 } else { 0 }
+                for row in top..bottom {
+                    let x = xs[last] + (row.to_f32() + 0.5 - ys[last]) * slope
+                    let column = std.num.clamp((x - 0.5).ceil(), 0.0, right).to_i32()
+                    places[count[row + 1].to_u64()] = column * 2 + way
+                    count[row + 1] += 1
+                }
+            }
+            last = i
+        }
+    }
+    // Now `count[row]` is where the crossings of a row start.
+    let bits: [u64] = b.bits.items.slice_mut(0, side * b.words)
+    for row in 0..side {
+        let line = filler.crossings.items.slice_mut(count[row].to_u64(), count[row + 1].to_u64())
+        if line.len() == 0 { continue }
+        for i in 1..line.len() {
+            let (x, j) = (line[i], i)
+            while j > 0 && line[j - 1] > x {
+                line[j] = line[j - 1]
+                j -= 1
+            }
+            line[j] = x
+        }
+        b.from = std.num.min(b.from, row)
+        b.to = std.num.max(b.to, row + 1)
+        let winding: i32 = 0
+        let start = 0u64
+        for place in line {
+            let column = (place >> 1).to_u64()
+            if winding == 0 { start = column }
+            winding += if place & 1 == 1 { 1 } else { -1 }
+            if winding != 0 || start == column { continue }
+            let (first, end) = (start / 64, (column - 1) / 64)
+            b.first = std.num.min(b.first, first)
+            b.end = std.num.max(b.end, end + 1)
+            for word in first..=end {
+                let mask = 0xffff_ffff_ffff_ffffu64
+                if word == first { mask = mask << (start % 64) }
+                if word == end { mask &= 0xffff_ffff_ffff_ffffu64 >> (63 - (column - 1) % 64) }
+                bits[row * b.words + word] |= mask
+            }
+        }
+    }
 }
 
 /// Puts the same picture into `out`, `by` pixels to the left. Only the words from `first` to `end` are looked at.
@@ -130,12 +227,13 @@ priv fn Bitmap.move_into(b: Bitmap, mut out: Bitmap, by: i64, first: u64, end: u
     out.to = b.to
     // Whole words, and what is left of it, which is never negative.
     let (skip, rest) = (by >> 6, (by & 63).to_u64())
+    let to: [u64] = out.bits.items.slice_mut(0, b.side * b.words)
     for row in b.from..b.to {
         for word in first..end {
             let from = word.to_i64() + skip
             let bits = b.word(row, from) >> rest
             if rest > 0 { bits |= b.word(row, from + 1) << (64 - rest) }
-            out.bits[row * b.words + word] = bits
+            to[row * b.words + word] = bits
         }
     }
 }
@@ -157,73 +255,121 @@ priv fn Bitmap.belongs(b: Bitmap) -> bool {
     false
 }
 
-/// How many pixels of `letter` are also in `b`, `by` pixels further down.
-priv fn Bitmap.overlap(b: Bitmap, letter: Bitmap, by: i64) -> u64 {
-    // Only where both have something.
-    let from = std.num.max(letter.from.to_i64(), b.from.to_i64() - by)
-    let to = std.num.min(letter.to.to_i64(), b.to.to_i64() - by)
-    if from >= to { return 0 }
+/// How many pixels of `letter` are not in `b`, `by` pixels further down. Stops counting when there are more than `most`.
+priv fn Bitmap.misses(b: Bitmap, letter: Bitmap, by: i64, most: u64) -> u64 {
     let count = 0u64
-    for row in from..to {
-        let one = letter.bits.view_of()[row.to_u64() * b.words + letter.first..row.to_u64() * b.words + letter.end]
-        let other = b.bits.view_of()[(row + by).to_u64() * b.words + letter.first..(row + by).to_u64() * b.words + letter.end]
-        for i in 0..one.len() { count += (one[i] & other[i]).popcount() }
+    let (first, width) = (letter.first, letter.end - letter.first)
+    let (ones, others): ([u64], [u64]) = (letter.bits, b.bits)
+    for row in letter.from..letter.to {
+        let one = ones[row * b.words + first..row * b.words + first + width]
+        let down = row.to_i64() + by
+        if down < b.from.to_i64() || down >= b.to.to_i64() {
+            for word in one { count += word.popcount() }
+        } else {
+            let at = down.to_u64() * b.words + first
+            let other = others[at..at + width]
+            for i in 0..width { count += (one[i] & ~other[i]).popcount() }
+        }
+        if count > most { return count }
     }
     count
 }
 
-priv fn Glyph.draw(g: Glyph, char: str, strokes: [Stroke], scale: u64) -> Bitmap fails { Refused } {
-    let bitmap = Bitmap.new(scale)
-    for stroke in strokes {
-        let path = bloodink.Path.parse(stroke.clip) catch {
-            bloodink.BadPath { .. } => { fail Refused { why: "the letter \"$char\", which has a broken mask" } },
+priv fn read_mask(char: str, clip: str) -> bloodink.Path fails { Refused } {
+    bloodink.Path.parse(clip) catch {
+        bloodink.BadPath { .. } => { fail Refused { why: "the letter \"$char\", which has a broken mask" } },
+    }
+}
+
+/// Moves the letter to where it covers most of the font's own. Illustrator exported some letters with a stroke of the one
+/// before them, which ends where they start. Those are dropped.
+fn Glyph.align(mut g: Glyph, char: str, font: Font, mut desk: Desk) fails { Refused } {
+    let masks: Vec<bloodink.Path> = []
+    let kept: Vec<Stroke> = []
+    for stroke in g.strokes {
+        let mask = read_mask(char, stroke.clip)?
+        desk.small.moved.clear()
+        desk.small.moved.fill(mask, 10.0 - g.height, mut desk.filler)
+        if !desk.small.moved.belongs() { continue }
+        masks.push(move mask)
+        kept.push(stroke.clone())
+    }
+    g.strokes = move kept
+    let shape = font.outline(g.char, FONT_SIZE)?
+    desk.small.draw(g, shape, masks, mut desk.filler)
+    // A letter that is nowhere near the font's stays where it is.
+    if desk.small.letter.first >= desk.small.letter.end { return }
+    desk.small.try_all(mut g, REACH * SMALL.to_i64())
+    desk.large.draw(g, shape, masks, mut desk.filler)
+    if desk.large.letter.first >= desk.large.letter.end { return }
+    desk.large.go_down(mut g, (LARGE / SMALL).to_i64())
+}
+
+priv fn Pair.draw(mut p: Pair, g: Glyph, shape: bloodink.Path, masks: [bloodink.Path], mut filler: Filler) {
+    p.font.clear()
+    p.letter.clear()
+    p.font.fill(shape, 0.0, mut filler)
+    for mask in masks { p.letter.fill(mask, 10.0 - g.height, mut filler) }
+}
+
+/// Finds the best of all places that are at most `reach` pixels from the font's own.
+priv fn Pair.try_all(mut p: Pair, mut g: Glyph, reach: i64) {
+    let fewest = ~0u64
+    // From the middle out, as most places can be given up early once there is a good one.
+    for i in 0..=reach * 2 {
+        let x = if i % 2 == 0 { i / 2 } else { -(i + 1) / 2 }
+        p.font.move_into(mut p.moved, x, p.letter.first, p.letter.end)
+        for j in 0..=reach * 2 {
+            let y = if j % 2 == 0 { j / 2 } else { -(j + 1) / 2 }
+            p.keep_best(mut g, x, y, mut fewest)
         }
-        bitmap.fill(path, 10.0 - g.height)
     }
-    bitmap
 }
 
-/// Illustrator exported some letters with a stroke of the one before them, which ends where they start.
-priv fn Glyph.drop_strangers(mut g: Glyph, char: str) fails { Refused } {
-    let strokes: Vec<Stroke> = []
-    for i in 0..g.strokes.len() {
-        if g.draw(char, g.strokes[i..i + 1], SMALL)?.belongs() { strokes.push(g.strokes[i].clone()) }
-    }
-    g.strokes = move strokes
-}
-
-/// Moves the letter to where it covers most of the font's own.
-fn Glyph.align(mut g: Glyph, char: str, font: Font) fails { Refused } {
-    let shape = font.outline(std.text.decode_char(char, 0).c, FONT_SIZE)?
-    // The first look is around the font's own place, the second one around the best place so far.
-    for (scale, reach) in [(SMALL, REACH * SMALL.to_i64()), (LARGE, (LARGE / SMALL).to_i64())] {
-        let target = Bitmap.new(scale)
-        target.fill(shape, 0.0)
-        let letter = g.draw(char, g.strokes, scale)?
-        let moved = Bitmap.new(scale)
-        let step = 1.0 / scale.to_f64()
-        let (from_x, from_y) = ((g.x / step).round().to_i64(), (g.y / step).round().to_i64())
-        let most = 0u64
-        for x in from_x - reach..=from_x + reach {
-            target.move_into(mut moved, x, letter.first, letter.end)
-            for y in from_y - reach..=from_y + reach {
-                let overlap = moved.overlap(letter, y)
-                if overlap <= most { continue }
-                most = overlap
-                g.x = x.to_f64() * step
-                g.y = y.to_f64() * step
+/// Goes on from the place that the letter has, always to the best of the places around it, until none is better. A letter that
+/// looks different from the font's could go far, so it ends after `reach` pixels.
+priv fn Pair.go_down(mut p: Pair, mut g: Glyph, reach: i64) {
+    let fewest = ~0u64
+    let scale = p.font.scale.to_f64()
+    let (middle_x, middle_y) = ((g.x * scale).round().to_i64(), (g.y * scale).round().to_i64())
+    loop {
+        let before = fewest
+        let (from_x, from_y) = ((g.x * scale).round().to_i64(), (g.y * scale).round().to_i64())
+        for x in [from_x, from_x - 1, from_x + 1] {
+            if (x - middle_x).abs() > reach { continue }
+            p.font.move_into(mut p.moved, x, p.letter.first, p.letter.end)
+            for y in [from_y, from_y - 1, from_y + 1] {
+                if (y - middle_y).abs() <= reach { p.keep_best(mut g, x, y, mut fewest) }
             }
         }
+        if fewest == before { return }
     }
 }
 
-struct Alphabet { font: Font, glyphs: Map<str, Glyph> }
+@inline
+priv fn Pair.keep_best(p: Pair, mut g: Glyph, x: i64, y: i64, mut fewest: u64) {
+    let misses = p.moved.misses(p.letter, y, fewest)
+    if misses >= fewest { return }
+    fewest = misses
+    g.x = x.to_f64() / p.font.scale.to_f64()
+    g.y = y.to_f64() / p.font.scale.to_f64()
+}
 
-fn Alphabet.new() -> Alphabet { Alphabet { font: Font.open(), glyphs: Map.new() } }
+struct Alphabet { font: Font, glyphs: Vec<Glyph> }
+
+fn Alphabet.new() -> Alphabet { Alphabet { font: Font.open(), glyphs: [] } }
+
+/// Which letter is written for a character.
+@inline
+fn Alphabet.find(a: Alphabet, char: u32) -> Option<u64> {
+    for i in 0..a.glyphs.len() { if a.glyphs[i].char == char { return .Some(i) } }
+    .None
+}
 
 /// Adds a letter.
-fn Alphabet.learn(mut a: Alphabet, char: str, d: [u8]) fails { Refused } {
+fn Alphabet.learn(mut a: Alphabet, char: str, d: [u8], mut desk: Desk) fails { Refused } {
     let glyph = Glyph.parse(char, d)?
-    glyph.align(char, a.font)?
-    a.glyphs.insert(char.clone(), move glyph)
+    glyph.align(char, a.font, mut desk)?
+    if glyph.strokes.is_empty() { fail Refused { why: "the letter \"$char\", which has no strokes" } }
+    if a.find(glyph.char) is .Some(i) { a.glyphs[i] = move glyph } else { a.glyphs.push(move glyph) }
 }
