@@ -51,6 +51,10 @@ This is not a general SVG reader. It knows what Illustrator writes for these dra
 instead of leaving it out: other elements and attributes, transforms on anything but text, other fonts, characters
 that are not in the alphabet. The first path must be the white eraser.
 
+## Install
+
+[Releases](https://github.com/Sheraff/ductus/releases) have a static program for Linux on x86-64 with AVX2 (2013 or later).
+
 ## Build
 
 Needs Blood 0.0.20 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`). The result needs a CPU with AVX2.
@@ -70,6 +74,7 @@ node tests/site.ts    # all drawings, compared with the ones in whiteboard-comic
 
 The second needs `ductus` to be built and whiteboard-comics to be next to this folder, or as its argument.
 
-## License of the font
+## License
 
-Permanent Marker is by Font Diner, under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+[MIT](LICENSE.md). The font in the program, Permanent Marker by Font Diner, is under the
+[Apache License 2.0](LICENSE-Permanent-Marker.txt).
