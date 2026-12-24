@@ -60,6 +60,7 @@ that are not in the alphabet. The first path must be the white eraser.
 Needs Blood 0.0.20 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`). The result needs a CPU with AVX2.
 
 ```sh
+blood pkg fetch                                     # Bloodink, once
 blood build -o ductus                               # needs glibc
 blood build --target x86_64-linux-musl -o ductus    # static, for any Linux; needs musl-dev
 node tools/font.ts                                  # only after a change to the font

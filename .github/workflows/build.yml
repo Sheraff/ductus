@@ -39,6 +39,7 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends musl-dev
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
       - name: Build a static program
