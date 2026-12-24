@@ -3,8 +3,12 @@ name: build
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
+
+concurrency:
+  group: build-${{ github.ref }}
+  # A release is not interrupted.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions: {}
 
@@ -51,11 +55,30 @@ jobs:
           node-version: 26.14.0
       - name: Prepare all drawings
         run: node tests/site.ts whiteboard-comics
-      - name: Release
-        if: github.ref_type == 'tag'
+      # npm can install from a tag on GitHub, but only what is in it. So there is a tag for each version with the built program,
+      # which is not in any branch. To release, change the version in package.json and package.blood.
+      - name: Release the version if it is new
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          version=v$(jq -r .version package.json)
+          grep -q "version: \"${version#v}\"" package.blood
+          if gh release view "$version" > /dev/null 2>&1; then
+            echo "$version exists already"
+            exit
+          fi
+          gh auth setup-git
+          git config user.name github-actions
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          package=$RUNNER_TEMP/package
+          mkdir "$package"
+          cp ductus package.json README.md LICENSE.md LICENSE-Permanent-Marker.txt "$package"
+          export GIT_INDEX_FILE=$RUNNER_TEMP/index
+          git --work-tree="$package" add --all --force
+          commit=$(git commit-tree "$(git write-tree)" -m "$version, built from $GITHUB_SHA")
+          git tag "$version" "$commit"
+          git push origin "$version"
           mv ductus "$PROGRAM"
           sha256sum "$PROGRAM" | tee "$PROGRAM.sha256"
-          gh release create "$GITHUB_REF_NAME" "$PROGRAM" "$PROGRAM.sha256" LICENSE.md LICENSE-Permanent-Marker.txt --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          gh release create "$version" "$PROGRAM" "$PROGRAM.sha256" LICENSE.md LICENSE-Permanent-Marker.txt --verify-tag --title "$version" --generate-notes
