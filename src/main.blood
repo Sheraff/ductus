@@ -7,7 +7,7 @@ priv const USAGE: str = """
 
 struct Stop { text: str, code: u8 }
 
-priv fn read_letters(folder: str) -> Alphabet needs { std.sys.Fs } fails { Stop, Refused, std.sys.IoError } {
+priv fn read_letters(folder: str) -> Alphabet needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
     let alphabet = Alphabet.new()
     let desk = Desk.new()
     let data = std.bytes.Bytes.new()
@@ -20,7 +20,9 @@ priv fn read_letters(folder: str) -> Alphabet needs { std.sys.Fs } fails { Stop,
             let char: str = field.value.as_str()?
             data.clear()
             std.sys.Fs.read_into(std.path.join(folder, "$file.svg"), mut data)?
-            alphabet.learn(char, data, mut desk)?
+            alphabet.learn(char, data, mut desk) catch {
+                Refused { why } => { fail Stop { text: "${std.path.join(folder, file)}.svg: cannot use $why", code: 1 } },
+            }
         }
     } catch {
         std.json.Bad { .. } => { fail Stop { text: "$path: is not a list of characters", code: 1 } },

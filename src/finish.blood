@@ -45,6 +45,7 @@ struct Drawing {
     priv texts: std.bytes.Bytes
     /// The pen of the last letters on the card, if they are still together.
     priv card_pen: Option<u64>
+    priv path: Path
     /// Where the characters of a run start.
     priv starts: Vec<f64>
 }
@@ -53,7 +54,7 @@ fn Drawing.new() -> Drawing {
     Drawing {
         svg: std.bytes.Bytes.new(), card: std.bytes.Bytes.new(), width: "", height: "", pen: "", letters: [], id: "", is_open: false
         preserve: false, items: [], pens: [], body: std.bytes.Bytes.new(), definitions: std.bytes.Bytes.new()
-        texts: std.bytes.Bytes.new(), card_pen: .None, starts: []
+        texts: std.bytes.Bytes.new(), card_pen: .None, path: Path.new(), starts: []
     }
 }
 
@@ -135,7 +136,8 @@ fn Drawing.finish(mut draft: Drawing, d: [u8], name: str, alphabet: Alphabet) fa
             continue
         } else if m.is(d, "path") && eraser.is_none() {
             if m.get(d, "stroke") != "#FFFFFF" { fail Refused { why: "a first path that is not the white eraser" } }
-            check_path(m.raw(d, "d"))?
+            // Only to know that it can be read.
+            draft.path.read(m.raw(d, "d"))?
             eraser = m.find(d, "d")
         } else if m.is(d, "path") || m.is(d, "line") || m.is(d, "polyline") {
             draft.trace(m, d, group)?
@@ -178,7 +180,8 @@ priv fn Drawing.trace(mut draft: Drawing, m: Markup, d: [u8], group: u64) fails 
     draft.body.push_str("<path d=\"")
     let way = draft.body.len()
     m.push_way(d, mut draft.body)
-    let length = length_of(draft.body.view_range(way, draft.body.len()))?
+    draft.path.read(draft.body.view_range(way, draft.body.len()))?
+    let length = draft.path.length()
     let stroke = m.get(d, "stroke")
     let fill = m.get(d, "fill")
     if fill.is_empty() { fill = "#000000" }

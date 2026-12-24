@@ -98,8 +98,8 @@ fn Font.place(font: Font, text: str, size: f64, spacing: f64, mut starts: Vec<f6
 }
 
 /// The shape of a character, with `size` pixels to the font's units and the origin at the start of its line.
-fn Font.outline(font: Font, char: u32, size: f64) -> bloodink.Path fails { Refused } {
-    let path = bloodink.Path { steps: [], points: [] }
+fn Font.outline(font: Font, char: u32, size: f64) -> Path fails { Refused } {
+    let path = Path.new()
     let glyph = font.glyph(char)?
     let from = if font.long_offsets { u32_at(font.offsets + glyph * 4) } else { u16_at(font.offsets + glyph * 2) * 2 }
     let to = if font.long_offsets { u32_at(font.offsets + glyph * 4 + 4) } else { u16_at(font.offsets + glyph * 2 + 2) * 2 }
@@ -137,7 +137,7 @@ fn Font.outline(font: Font, char: u32, size: f64) -> bloodink.Path fails { Refus
     }
     let first = 0u64
     for end in ends {
-        let points = [bloodink.Point { x: xs[i], y: ys[i] } for i in first..end + 1]
+        let points = [Spot { x: xs[i].to_f32(), y: ys[i].to_f32() } for i in first..end + 1]
         let on = [flags[i] & 1 != 0 for i in first..end + 1]
         add_contour(mut path, points, on)
         first = end + 1
@@ -145,30 +145,23 @@ fn Font.outline(font: Font, char: u32, size: f64) -> bloodink.Path fails { Refus
     path
 }
 
-priv fn between(a: bloodink.Point, b: bloodink.Point, t: f64) -> bloodink.Point {
-    bloodink.Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
-}
+priv fn middle(a: Spot, b: Spot) -> Spot { Spot { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 } }
 
 /// A closed line of quadratic curves. Between two control points in a row there is a point that the file leaves out.
-priv fn add_contour(mut path: bloodink.Path, points: [bloodink.Point], on: [bool]) {
+priv fn add_contour(mut path: Path, points: [Spot], on: [bool]) {
     let n = points.len()
     if n < 2 { return }
-    let pen = if on[0] { points[0] } else if on[n - 1] { points[n - 1] } else { between(points[0], points[n - 1], 0.5) }
-    path.steps.push(.Move)
-    path.points.push(pen)
+    let pen = if on[0] { points[0] } else if on[n - 1] { points[n - 1] } else { middle(points[0], points[n - 1]) }
+    path.push(.Move, pen)
     for i in 0..n {
         let next = (i + 1) % n
         if on[i] {
             pen = points[i]
-            path.steps.push(.Line)
-            path.points.push(pen)
+            path.push(.Line, pen)
             continue
         }
-        let end = if on[next] { points[next] } else { between(points[i], points[next], 0.5) }
-        path.steps.push(.Cubic)
-        path.points.push(between(pen, points[i], 2.0 / 3.0))
-        path.points.push(between(end, points[i], 2.0 / 3.0))
-        path.points.push(end)
+        let end = if on[next] { points[next] } else { middle(points[i], points[next]) }
+        path.push_quadratic(pen, points[i], end)
         pen = end
     }
     path.steps.push(.Close)

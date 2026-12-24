@@ -42,6 +42,14 @@ priv fn value_after(svg: str, from: str, name: str) -> str {
 
 priv fn close(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
 
+priv fn read(d: str) -> Path fails { Refused } {
+    let path = Path.new()
+    path.read(d)?
+    path
+}
+
+priv fn length_of(d: str) -> f64 fails { Refused } { read(d)?.length() }
+
 test "lengths are as long as the line" {
     assert length_of("M0,0L30,40")? == 50.0
     assert length_of("M10,10h5v-5H0V0z")? == 5.0 + 5.0 + 15.0 + 5.0 + 200.0f64.sqrt().to_f32().to_f64()
@@ -64,7 +72,7 @@ test "smooth curves go on in the direction of the last one" {
 
 test "broken path data is refused" {
     for d in ["L1,1", "M1", "M1,1X", "M1,1L", "M1,1z2,2", "5", "M1,1A1,1,0,0,0,2,2"] {
-        let result = try check_path(d)
+        let result = try read(d)
         assert result.is_err()
     }
 }
@@ -84,7 +92,7 @@ test "text is where Illustrator puts it" {
     assert starts[2] == 595.0 + 379.0 + 20.0
 }
 
-priv fn write_path(path: bloodink.Path, x: f64, y: f64) -> str {
+priv fn write_path(path: Path, x: f64, y: f64) -> str {
     let out = ""
     let at = 0u64
     for step in path.steps {
@@ -95,7 +103,7 @@ priv fn write_path(path: bloodink.Path, x: f64, y: f64) -> str {
             .Close => ("Z", 0),
         }
         out.push(name)
-        for p in path.points[at..at + count] { out.push("${round(p.x + x, 6)},${round(p.y + y, 6)} ") }
+        for p in path.spots[at..at + count] { out.push("${round(p.x.to_f64() + x, 6)},${round(p.y.to_f64() + y, 6)} ") }
         at += count
     }
     out
@@ -112,7 +120,7 @@ test "letters find their place" {
         i += 1
         let clip = write_path(font.outline(std.text.decode_char(char, 0).c, FONT_SIZE)?, x, y)
         let glyph = Glyph { char: std.text.decode_char(char, 0).c, name: "", height: 10.0, strokes: [Stroke { clip, pen: "M0,0", length: 0.0 }], x: 0.0, y: 0.0 }
-        glyph.align(char, font, mut desk)?
+        glyph.align(font, mut desk)?
         assert close(glyph.x, -x, 0.051) && close(glyph.y, -y, 0.051)
     }
 }
@@ -148,7 +156,7 @@ test "shapes are filled like in an SVG" {
         ("M-100,-100h200v200h-200z", 70 * 70), ("M0,0L10,10L10,0L0,10z", 50), ("M5,5h0v3z", 0)
     ] {
         let b = Bitmap.new(20)
-        b.fill(bloodink.Path.parse(d)?, 0.0, mut desk.filler)
+        b.fill(read(d)?, 0.0, mut desk.filler)
         area = 0
         for bits in b.bits { area += bits.popcount() }
         assert close(area.to_f64() / 400.0, want.to_f64(), 0.6)

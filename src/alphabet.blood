@@ -53,6 +53,7 @@ fn Glyph.parse(char: str, d: [u8]) -> Glyph fails { Refused } {
     let code: u32 = if char.is_empty() { 0 } else { std.text.decode_char(char, 0).c }
     let glyph = Glyph { char: code, name: base36(code.to_u64()), height: 0.0, strokes: [], x: 0.0, y: 0.0 }
     let m = Markup.new()
+    let path = Path.new()
     let clip = ""
     let in_defs = false
     while m.next(d)? {
@@ -68,7 +69,8 @@ fn Glyph.parse(char: str, d: [u8]) -> Glyph fails { Refused } {
                 clip = m.way(d)
             } else if !clip.is_empty() {
                 let pen = m.way(d)
-                let length = length_of(pen)?
+                path.read(pen)?
+                let length = path.length()
                 glyph.strokes.push(Stroke { clip: move clip, pen, length })
                 clip = ""
             }
@@ -121,14 +123,14 @@ priv fn Bitmap.clear(mut b: Bitmap) {
 /// What it takes to compare letters, made once and used for all of them.
 struct Desk { small: Pair, large: Pair, filler: Filler }
 
-struct Filler { trail: bloodink.Trail, counts: Vec<u32>, crossings: Vec<i32> }
+struct Filler { edges: Vec<Edge>, counts: Vec<u32>, crossings: Vec<i32> }
 
 priv struct Pair { font: Bitmap, letter: Bitmap, moved: Bitmap }
 
 priv fn Pair.new(scale: u64) -> Pair { Pair { font: Bitmap.new(scale), letter: Bitmap.new(scale), moved: Bitmap.new(scale) } }
 
 fn Desk.new() -> Desk {
-    Desk { small: Pair.new(SMALL), large: Pair.new(LARGE), filler: Filler { trail: bloodink.Trail.new(), counts: [], crossings: [] } }
+    Desk { small: Pair.new(SMALL), large: Pair.new(LARGE), filler: Filler { edges: [], counts: [], crossings: [] } }
 }
 
 /// The rows whose middle is between two heights.
@@ -141,24 +143,17 @@ priv fn rows_between(a: f32, b: f32, side: u64) -> (u64, u64) {
 
 /// Adds a shape, `y` units further down. Every line of its outline is asked where it crosses the middle of each row, and
 /// what lies between those places is filled a word at a time.
-fn Bitmap.fill(mut b: Bitmap, path: bloodink.Path, y: f64, mut filler: Filler) {
-    let scale = b.scale.to_f64()
-    filler.trail.follow(path, bloodink.Transform { a: scale, x: LEFT.to_f64() * scale, y: (BASELINE.to_f64() + y) * scale })
-    let t = filler.trail
-    let (xs, ys): ([f32], [f32]) = (t.xs, t.ys)
+fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
+    let scale = b.scale.to_f32()
+    filler.edges.clear()
+    path.push_edges(mut filler.edges, scale, LEFT.to_f32() * scale, (BASELINE.to_f32() + y) * scale)
     let side = b.side
     filler.counts.clear()
     for _ in 0..side + 2 { filler.counts.push(0) }
     let count: [u32] = filler.counts.items.slice_mut(0, side + 2)
-    for shape in 0..t.closed.len() {
-        let (from, to) = (t.starts[shape], t.starts[shape + 1])
-        if to - from < 3 { continue }
-        let last = to - 1
-        for i in from..to {
-            let (top, bottom) = rows_between(ys[last], ys[i], side)
-            for row in top..bottom { count[row + 2] += 1 }
-            last = i
-        }
+    for edge in filler.edges {
+        let (top, bottom) = rows_between(edge.from.y, edge.to.y, side)
+        for row in top..bottom { count[row + 2] += 1 }
     }
     for row in 2..side + 2 { count[row] += count[row - 1] }
     let total = count[side + 1].to_u64()
@@ -167,23 +162,16 @@ fn Bitmap.fill(mut b: Bitmap, path: bloodink.Path, y: f64, mut filler: Filler) {
     for _ in 0..total { filler.crossings.push(0) }
     let places: [i32] = filler.crossings.items.slice_mut(0, total)
     let right = side.to_f32()
-    for shape in 0..t.closed.len() {
-        let (from, to) = (t.starts[shape], t.starts[shape + 1])
-        if to - from < 3 { continue }
-        let last = to - 1
-        for i in from..to {
-            let (top, bottom) = rows_between(ys[last], ys[i], side)
-            if top < bottom {
-                let slope = (xs[i] - xs[last]) / (ys[i] - ys[last])
-                let way = if ys[i] > ys[last] { 1 } else { 0 }
-                for row in top..bottom {
-                    let x = xs[last] + (row.to_f32() + 0.5 - ys[last]) * slope
-                    let column = std.num.clamp((x - 0.5).ceil(), 0.0, right).to_i32()
-                    places[count[row + 1].to_u64()] = column * 2 + way
-                    count[row + 1] += 1
-                }
-            }
-            last = i
+    for edge in filler.edges {
+        let (top, bottom) = rows_between(edge.from.y, edge.to.y, side)
+        if top >= bottom { continue }
+        let slope = (edge.to.x - edge.from.x) / (edge.to.y - edge.from.y)
+        let way = if edge.to.y > edge.from.y { 1 } else { 0 }
+        for row in top..bottom {
+            let x = edge.from.x + (row.to_f32() + 0.5 - edge.from.y) * slope
+            let column = std.num.clamp((x - 0.5).ceil(), 0.0, right).to_i32()
+            places[count[row + 1].to_u64()] = column * 2 + way
+            count[row + 1] += 1
         }
     }
     // Now `count[row]` is where the crossings of a row start.
@@ -275,21 +263,16 @@ priv fn Bitmap.misses(b: Bitmap, letter: Bitmap, by: i64, most: u64) -> u64 {
     count
 }
 
-priv fn read_mask(char: str, clip: str) -> bloodink.Path fails { Refused } {
-    bloodink.Path.parse(clip) catch {
-        bloodink.BadPath { .. } => { fail Refused { why: "the letter \"$char\", which has a broken mask" } },
-    }
-}
-
 /// Moves the letter to where it covers most of the font's own. Illustrator exported some letters with a stroke of the one
 /// before them, which ends where they start. Those are dropped.
-fn Glyph.align(mut g: Glyph, char: str, font: Font, mut desk: Desk) fails { Refused } {
-    let masks: Vec<bloodink.Path> = []
+fn Glyph.align(mut g: Glyph, font: Font, mut desk: Desk) fails { Refused } {
+    let masks: Vec<Path> = []
     let kept: Vec<Stroke> = []
     for stroke in g.strokes {
-        let mask = read_mask(char, stroke.clip)?
+        let mask = Path.new()
+        mask.read(stroke.clip)?
         desk.small.moved.clear()
-        desk.small.moved.fill(mask, 10.0 - g.height, mut desk.filler)
+        desk.small.moved.fill(mask, (10.0 - g.height).to_f32(), mut desk.filler)
         if !desk.small.moved.belongs() { continue }
         masks.push(move mask)
         kept.push(stroke.clone())
@@ -305,11 +288,11 @@ fn Glyph.align(mut g: Glyph, char: str, font: Font, mut desk: Desk) fails { Refu
     desk.large.go_down(mut g, (LARGE / SMALL).to_i64())
 }
 
-priv fn Pair.draw(mut p: Pair, g: Glyph, shape: bloodink.Path, masks: [bloodink.Path], mut filler: Filler) {
+priv fn Pair.draw(mut p: Pair, g: Glyph, shape: Path, masks: [Path], mut filler: Filler) {
     p.font.clear()
     p.letter.clear()
     p.font.fill(shape, 0.0, mut filler)
-    for mask in masks { p.letter.fill(mask, 10.0 - g.height, mut filler) }
+    for mask in masks { p.letter.fill(mask, (10.0 - g.height).to_f32(), mut filler) }
 }
 
 /// Finds the best of all places that are at most `reach` pixels from the font's own.
@@ -369,7 +352,7 @@ fn Alphabet.find(a: Alphabet, char: u32) -> Option<u64> {
 /// Adds a letter.
 fn Alphabet.learn(mut a: Alphabet, char: str, d: [u8], mut desk: Desk) fails { Refused } {
     let glyph = Glyph.parse(char, d)?
-    glyph.align(char, a.font, mut desk)?
+    glyph.align(a.font, mut desk)?
     if glyph.strokes.is_empty() { fail Refused { why: "the letter \"$char\", which has no strokes" } }
     if a.find(glyph.char) is .Some(i) { a.glyphs[i] = move glyph } else { a.glyphs.push(move glyph) }
 }

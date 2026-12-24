@@ -25,14 +25,14 @@ All 194 drawings, on a Ryzen 9 9955HX:
 
 ## How it works
 
-- **Lengths** (`src/length.blood`) are integrated along each curve.
+- **Lengths** (`src/path.blood`, `src/length.blood`) are integrated along each curve.
 - **Text** (`src/layout.blood`, `src/font.blood`) is set like in Illustrator, with the widths and the kerning of the font.
 - **Letters** (`src/alphabet.blood`) are moved to where they cover most of the font's own. Both are compared as bitmaps with
   one bit per pixel, 64 at a time: first small, to find about where they fit, then large, to find it to a 20th of a unit.
 - **The timeline and the files** are in `src/finish.blood` and `src/site.blood`.
 
 The font is part of the program (`src/font_data.blood`), and looked up right there. Drawings are finished one at a time in
-the same few buffers. Path data is read by [Bloodink](https://github.com/Sheraff/bloodink), which is a dependency.
+the same few buffers.
 
 ## Compared with Chrome
 
@@ -71,7 +71,7 @@ have it without the package.
 Needs Blood 0.0.20 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`). The result needs a CPU with AVX2.
 
 ```sh
-blood pkg fetch                                     # Bloodink, once
+blood pkg fetch                                     # once, for the tests, but Blood does not build without it
 blood build -o ductus                               # needs glibc
 blood build --target x86_64-linux-musl -o ductus    # static, for any Linux; needs musl-dev
 node tools/font.ts                                  # only after a change to the font
@@ -80,7 +80,7 @@ node tools/font.ts                                  # only after a change to the
 ## Tests
 
 ```sh
-blood test            # lengths, layout, letters, files, what is refused
+blood test            # lengths, layout, letters, files, what is refused, and whether Bloodink can animate the result
 node tests/site.ts    # all drawings, compared with the ones in whiteboard-comics
 ```
 
