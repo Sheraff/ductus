@@ -1,0 +1,230 @@
+namespace ductus
+
+priv const HEAD: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400px\" height=\"200px\" viewBox=\"0 0 400 200\" xml:space=\"preserve\">"
+priv const ERASER: str = "<path fill=\"none\" stroke=\"#FFFFFF\" stroke-width=\"120\" d=\"M0,0L400,200\"/>"
+
+priv fn finished(body: str) -> Finished fails { Refused } { finish("$HEAD$ERASER$body</svg>", "test", letters()?)? }
+
+priv fn refusal(svg: str) -> str {
+    try {
+        let _ = finish(svg, "test", letters()?)?
+        "accepted"
+    } catch {
+        Refused { why } => why,
+    }
+}
+
+/// Letters that are all the same block.
+priv const BLOCK: str = "<svg viewBox=\"0 0 20 36.5\"><defs><path d=\"M2,10h10v18h-10z\"/></defs><clipPath></clipPath><path d=\"M7,10v18\"/></svg>"
+
+priv fn letters() -> Alphabet fails { Refused } {
+    let alphabet = Alphabet.new()
+    for char in ["m", "e", "&", "i", "a", "b"] { alphabet.learn(char, BLOCK)? }
+    alphabet
+}
+
+/// The value of the first attribute with this name after `from`.
+priv fn value_after(svg: str, from: str, name: str) -> str {
+    let start = std.text.find(svg, from) ?? svg.len()
+    let at = (std.text.find_from(svg, " $name=\"", start) ?? svg.len() - 1) + name.len() + 3
+    svg[at..std.bytes.find_byte(svg, at, svg.len(), '"')].clone()
+}
+
+priv fn close(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
+
+test "lengths are as long as the line" {
+    assert length_of("M0,0L30,40")? == 50.0
+    assert length_of("M10,10h5v-5H0V0z")? == 5.0 + 5.0 + 15.0 + 5.0 + 200.0f64.sqrt().to_f32().to_f64()
+    // A new shape starts without a line to it.
+    assert length_of("m1,1 3,4m100,0l3,4")? == 10.0
+    // A quarter of a circle, as good as a cubic gets.
+    assert close(length_of("M100,0C100,55.2285,55.2285,100,0,100")?, 157.1017, 0.0001)
+    // The same parabola, written in three ways.
+    let parabola = length_of("M0,0Q50,100,100,0")?
+    assert close(parabola, 147.8943, 0.0001)
+    assert close(length_of("M0,0q50,100,100,0t100,0")?, parabola * 2.0, 0.0001)
+    assert close(length_of("M0,0C33.33333,66.66667,66.66667,66.66667,100,0")?, parabola, 0.0001)
+    // There and back again: the pen stops in the middle of a curve.
+    assert close(length_of("M0,0C100,0,-60,0,40,0")?, 97.6461, 0.0001)
+}
+
+test "smooth curves go on in the direction of the last one" {
+    assert close(length_of("M0,0c0,50,50,50,50,0s50,-50,50,0")?, length_of("M0,0c0,50,50,50,50,0c0,-50,50,-50,50,0")?, 1.0e-9)
+}
+
+test "broken path data is refused" {
+    for d in ["L1,1", "M1", "M1,1X", "M1,1L", "M1,1z2,2", "5", "M1,1A1,1,0,0,0,2,2"] {
+        let result = try length_of(d)
+        assert result.is_err()
+    }
+}
+
+/// Positions that Chrome 159 gave.
+test "text is where Chrome puts it" {
+    let font = Font.open()
+    // (being)⋂(aspiration)=worth, which has no size of its own.
+    let zoom = Matrix {}.zoom(screen_scale(.None, 529.0, 326.5))
+    let runs = [
+        Run { text: "what", start: .Some(Spot { x: 0.0, y: 0.0 }), size: 30.74, spacing: 0.0, pen: "#000000" }
+        Run { text: "you are", start: .Some(Spot { x: -17.8, y: 30.0 }), size: 30.74, spacing: 0.0, pen: "#000000" }
+    ]
+    let spots = place_runs(font, runs, zoom)?
+    let what: Vec<f32> = [0.0, 25.35956382751465, 43.24466323852539, 60.3385009765625]
+    let you: Vec<f32> = [-17.799997329711914, -5.963789463043213, 12.601399421691895, 30.277238845825195, 41.65569305419922, 59.51463317871094, 76.14418029785156]
+    assert [s.x for s in spots[0]] == what
+    assert [s.x for s in spots[1]] == you
+    // (being)⋂(questions)=impressions, which has one.
+    zoom = Matrix {}.zoom(screen_scale(.Some((487.6, 281.8)), 487.6, 281.8))
+    let who: Vec<f32> = [0.0, 25.34407615661621, 43.21930694580078]
+    assert [s.x for s in place_runs(font, [Run { text: "who", start: .None, size: 30.74, spacing: 0.0, pen: "" }], zoom)?[0]] == who
+}
+
+priv fn write_path(path: bloodink.Path, x: f64, y: f64) -> str {
+    let out = ""
+    let at = 0u64
+    for step in path.steps {
+        let (name, count): (str, u64) = match step {
+            .Move => ("M", 1),
+            .Line => ("L", 1),
+            .Cubic => ("C", 3),
+            .Close => ("Z", 0),
+        }
+        out.push(name)
+        for p in path.points[at..at + count] { out.push("${round(p.x + x, 6)},${round(p.y + y, 6)} ") }
+        at += count
+    }
+    out
+}
+
+/// The font's own letters, put somewhere else, must find the way back.
+test "letters find their place" {
+    let font = Font.open()
+    let shifts: [(f64, f64); 4] = [(0.0, 0.0), (1.35, -0.8), (-2.1, 2.45), (0.05, 2.9)]
+    let i = 0u64
+    for char in ["a", "g", "w", "8", "@", ".", "}", "“"] {
+        let (x, y) = shifts[i % 4]
+        i += 1
+        let clip = write_path(font.outline(std.text.decode_char(char, 0).c, FONT_SIZE)?, x, y)
+        let glyph = Glyph { height: 10.0, strokes: [Stroke { clip, pen: "M0,0", length: 0.0 }], x: 0.0, y: 0.0 }
+        glyph.align(char, font)?
+        assert close(glyph.x, -x, 0.051) && close(glyph.y, -y, 0.051)
+    }
+}
+
+test "strokes of a neighbour are dropped" {
+    let stranger = "<defs><path d=\"M-9,10h9v18h-9z\"/></defs><clipPath></clipPath><path d=\"M-5,10v18\"/>"
+    let glyph = Glyph.parse("a", BLOCK.replace("<defs>", "$stranger<defs>"))?
+    assert glyph.strokes.len() == 1 && glyph.strokes[0].pen == "M7,10v18"
+}
+
+test "a drawing gets strokes, a timeline and its text" {
+    let f = finished("<g><line fill=\"none\" stroke=\"#000000\" stroke-width=\"7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" x1=\"10\" y1=\"20\" x2=\"110\" y2=\"20\"/><text transform=\"matrix(1 0 0 1 50 60)\" fill=\"#ED1C24\" font-family=\"'PermanentMarker'\" font-size=\"30.74px\">Me &amp; i</text></g>")?
+    // 20 * 100 ** 0.6
+    assert f.svg.contains("<path d=\"M10,20L110,20\" pathLength=\"1\" data-l=\"100\" stroke=\"#000000\" stroke-width=\"7\" data-t=\"0 317\"/>\n")
+    // Capitals are written in small letters, and stay what they are for people who copy them.
+    assert f.svg.contains("<tspan x=\"0\" y=\"0\">Me &amp; i</tspan>")
+    assert std.text.count(f.svg, "<use ") == 4
+    // A new pen takes 260 ms.
+    assert value_after(f.svg, "<use ", "data-t").starts_with("577 ")
+    assert f.pen == "#ED1C24" && f.width == "400" && f.height == "200"
+    // One element for each letter, in one group for the color.
+    assert std.text.count(f.card, "<use ") == 4 && std.text.count(f.card, "<g fill=\"#ED1C24\">") == 1
+    assert !f.card.contains("data-") && !f.card.contains("pathLength")
+}
+
+test "busy drawings take 8 seconds" {
+    let line = "<line fill=\"none\" stroke=\"#000000\" x1=\"0\" y1=\"0\" x2=\"390\" y2=\"0\"/>"
+    let svg = finished(std.text.repeat(line, 40))?.svg
+    let drawing = bloodink.Drawing.parse(svg)?
+    assert drawing.duration >= 7999 && drawing.duration <= 8001
+}
+
+test "shapes that are only filled can be animated" {
+    let svg = finished("<path fill=\"#009542\" d=\"M10,10h50v50h-50z\"/><path d=\"M10,10h50v50h-50z\"/>")?.svg
+    assert svg.contains(" stroke=\"#009542\" fill=\"#009542\" stroke-width=\"0\"")
+    let drawing = bloodink.Drawing.parse(svg)?
+    assert drawing.strokes.len() == 2 && drawing.strokes[0].filled
+}
+
+test "space counts only where the file says so" {
+    let text = "<text font-size=\"30.74\" font-family=\"'PermanentMarker'\">\n  a \n  b </text>"
+    let plain = finish("<svg width=\"400\" height=\"200\" viewBox=\"0 0 400 200\">$ERASER$text</svg>", "test", letters()?)?
+    assert plain.svg.contains(">a b</tspan>")
+    // The second letter, with one space before it and with two.
+    let one = finished("<text font-size=\"30.74\">a b</text>")?.svg
+    let two = finished("<text font-size=\"30.74\">a  b</text>")?.svg
+    assert value_after(plain.svg, "href=\"#${identify("test")}-2q0\"", "x") == value_after(one, "href=\"#${identify("test")}-2q0\"", "x")
+    assert value_after(one, "href=\"#${identify("test")}-2q0\"", "x") != value_after(two, "href=\"#${identify("test")}-2q0\"", "x")
+}
+
+test "entities are read and written" {
+    assert decode("a&amp;b &lt;&gt;&quot;&apos; &#233;&#x2019;")? == "a&b <>\"' é’"
+    assert escape("a&b <c>") == "a&amp;b &lt;c&gt;"
+    for bad in ["&nope;", "&#0;", "&#xd800;", "&#12x;", "&#99999999999;"] {
+        let result = try decode(bad)
+        assert result.is_err()
+    }
+}
+
+test "numbers are rounded like in JavaScript" {
+    assert round(0.125) == "0.13" && round(-0.125) == "-0.13" && round(1.005) == "1"
+    assert round(-0.001) == "0" && round(100.0) == "100" && round(2.5, 0) == "3"
+    assert shorter("316.15") == "316.1" && shorter("-7") == "-7"
+}
+
+test "names have the ids they always had" {
+    assert identify("about") == "d4ugc86"
+    assert identify("happiness→happiness") == "d1y72vv9"
+}
+
+test "the list is read newest first" {
+    let list = read_list("release\tname\ttags\tauthor\tsource\tcredit\tfeatured\n2015-09-03\ta\tx, y\n2016-01-01\tb\t\tSome “One”\thttps://example.com\tBy\tyes\n2015-09-03\tc\n")?
+    assert [e.name.clone() for e in list] == ["b", "a", "c"]
+    assert list[1].tags == ["x", "y"] && list[0].featured && list[0].tags.is_empty()
+    for bad in ["release\tname\n2015-9-3\ta", "release\tname\n2015-09-03\t", "release\tname\n2015-09-03\t../a"] {
+        let result = try read_list(bad)
+        assert result.is_err()
+    }
+}
+
+test "what cannot be drawn is refused" {
+    let line = "<line fill=\"none\" stroke=\"#000000\" x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\""
+    assert refusal("$HEAD$ERASER$line/></svg>") == "accepted"
+    assert refusal("$HEAD$ERASER<circle r=\"5\"/></svg>") == "<circle>"
+    assert refusal("$HEAD$ERASER$line opacity=\".5\"/></svg>") == "<line opacity>"
+    assert refusal("$HEAD$ERASER<g transform=\"scale(2)\"></g></svg>") == "<g transform>"
+    assert refusal("$HEAD$line/></svg>") == "a drawing without the white eraser as its first path"
+    assert refusal("$HEAD<path stroke=\"#000000\" d=\"M0,0L1,1\"/></svg>") == "a first path that is not the white eraser"
+    assert refusal("$HEAD$ERASER<path stroke=\"red\" fill=\"none\" d=\"M0,0L1,1\"/></svg>") == "the color red"
+    assert refusal("$HEAD$ERASER<text font-size=\"30\" font-family=\"'Arial'\">a</text></svg>") == "the font 'Arial'"
+    assert refusal("$HEAD$ERASER<text font-size=\"30\">a日</text></svg>") == "\"日\", which the font does not have"
+    assert refusal("$HEAD$ERASER<text>a</text></svg>") == "text without a size"
+    assert refusal("$HEAD$ERASER<text font-size=\"3e9\">a</text></svg>") == "text of this size"
+    assert refusal("$HEAD$ERASER$line/>") == "a file that ends too early"
+    assert refusal("$HEAD$ERASER<line x1=\"0") == "the file ends inside a tag"
+    assert refusal("") == "a file that is not an SVG"
+}
+
+test "all drawings are prepared, or none" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let write = "$HEAD$ERASER<text font-size=\"31\">a b</text></svg>"
+        for folder in ["d/source", "d/alphabet", "d/ready"] { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.write_text("d/list.tsv", "release\tname\ttags\n2015-09-03\tx=f(y)\twork\n")?
+        std.sys.write_text("d/alphabet/characters.json", "{ \"a\": \"a\", \"bee\": \"b\" }")?
+        for file in ["alphabet/a", "alphabet/bee"] { std.sys.write_text("d/$file.svg", BLOCK)? }
+        std.sys.write_text("d/ready/old.svg", "")?
+        std.sys.write_text("d/source/x=f(y).svg", write)?
+        std.sys.write_text("d/source/about.svg", "<svg>")?
+        let broken: Option<()> = try prepare("d")
+        assert broken.is_none() && !std.sys.Fs.exists("d/ready/x=f(y).svg")? && std.sys.Fs.exists("d/ready/old.svg")?
+        std.sys.write_text("d/source/about.svg", write)?
+        prepare("d")?
+        for file in ["x=f(y).svg", "about.svg", "index.json", "page.json"] { assert std.sys.Fs.exists("d/ready/$file")? }
+        assert !std.sys.Fs.exists("d/ready/old.svg")?
+        // Both are valid, and the site finds what it looks for.
+        let index = std.sys.Fs.read("d/ready/index.json")?
+        assert std.json.Cursor.new(index).field("drawings")?.index(0)?.field("name")?.as_str()? == "x=f(y)"
+        let page = std.sys.Fs.read("d/ready/page.json")?
+        assert std.json.Cursor.new(page).field("greetings")?.field("x=f(y)")?.as_str()?.starts_with("<svg ")
+    }
+}

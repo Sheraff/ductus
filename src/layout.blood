@@ -1,0 +1,73 @@
+/// Where Chrome puts text.
+namespace ductus
+
+/// A page as Chrome shows it by default is 1280 pixels wide, with a margin of 8 on both sides. Drawings without a size
+/// of their own were as wide as that when their letters were placed. It matters, because letters snap to the screen.
+priv const PAGE: f64 = 1264.0
+
+/// Chrome lays things out in 64ths of a pixel.
+priv fn snap(x: f64) -> f64 { (x * 64.0).floor() / 64.0 }
+
+/// How large a drawing is on the screen, for a size of its own or none.
+fn screen_scale(size: Option<(f32, f32)>, width: f32, height: f32) -> f64 {
+    let (w, h) = (width.to_f64(), height.to_f64())
+    let (across, down) = if size is .Some(own) { (snap(own.0.to_f64()), snap(own.1.to_f64())) } else {
+        let down = snap(PAGE * h / w)
+        (snap(down * w / h), down)
+    }
+    std.num.min(across / w, down / h)
+}
+
+/// Characters that share a style and a starting point.
+struct Run {
+    text: str
+    /// Without one, text starts at the origin.
+    start: Option<Spot>
+    size: f32
+    spacing: f32
+    pen: str
+}
+
+/// A matrix that maps `x, y` to `a * x + c * y + e, b * x + d * y + f`.
+@derive(Copy)
+struct Matrix { a: f64 = 1.0, b: f64 = 0.0, c: f64 = 0.0, d: f64 = 1.0, e: f64 = 0.0, f: f64 = 0.0 }
+
+fn Matrix.moved(m: Matrix, x: f32, y: f32) -> Matrix {
+    let (right, down) = (x.to_f64(), y.to_f64())
+    Matrix { e: m.a * right + m.c * down + m.e, f: m.b * right + m.d * down + m.f, ..m }
+}
+
+fn Matrix.scaled(m: Matrix, by: f32) -> Matrix {
+    let s = by.to_f64()
+    Matrix { a: m.a * s, b: m.b * s, c: m.c * s, d: m.d * s, ..m }
+}
+
+/// The scale at which text is measured: the average of both directions.
+fn Matrix.zoom(m: Matrix, screen: f64) -> f32 {
+    let (a, b, c, d) = (m.a * screen, m.b * screen, m.c * screen, m.d * screen)
+    ((a * a + b * b + c * c + d * d) / 2.0).sqrt().to_f32()
+}
+
+/// The starting point of every character of every run.
+///
+/// All runs are first set on one line, as if they had no starting points, and then each is moved to its own. The way
+/// there costs some precision, and that decides now and then how a position is rounded.
+fn place_runs(font: Font, runs: [Run], zoom: f32) -> Vec<Vec<Spot>> fails { Refused } {
+    let all: Vec<Vec<Spot>> = []
+    let back = 1.0 / zoom
+    let line = 0.0f64
+    for run in runs {
+        let pens = font.pens(run.text, run.size * zoom, run.spacing * zoom)?
+        let shift = 0.0f32
+        let y = 0.0f32
+        if run.start is .Some(start) {
+            shift = start.x * zoom - line.to_f32()
+            y = start.y * zoom * back
+        }
+        all.push([
+            Spot { x: ((line + snap(pens[i].to_f64())).to_f32() + shift) * back, y } for i in 0..pens.len() - 1
+        ])
+        line += snap(pens[pens.len() - 1].to_f64())
+    }
+    all
+}

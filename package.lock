@@ -1,0 +1,13 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "bloodink"
+      url: "https://github.com/Sheraff/bloodink"
+      version: "0.1.0"
+      ref: "refs/tags/v0.1.0"
+      commit: "6782ca9f3be816ace2ad9f8c8fcc0e2603500058"
+      hash: "blake3:8d96fe419a7965a48b68b72a8a99198f704215a45ec84aa40d86299c1a984742"
+      caps: [.Clock, .Env, .Fs, .Stdio]
+    }
+  ]
+}

@@ -1,0 +1,180 @@
+/// What this program needs from a TrueType font: how wide characters are, how pairs of them move together, and what
+/// they look like.
+namespace ductus
+
+/// The font is part of the program, so nothing here checks it for damage.
+struct Font {
+    /// Font units in the size of a letter.
+    units: i64
+    /// Which glyph stands for a character of the basic plane.
+    glyphs: Map<u32, u64>
+    /// How far a pair moves together, by `left << 16 | right`.
+    kerning: Map<u32, i64>
+    outlines: u64
+    offsets: u64
+    long_offsets: bool
+    widths: u64
+    width_count: u64
+}
+
+priv fn u16_at(at: u64) -> u64 { std.bytes.load_u16_be(FONT, at).to_u64() }
+priv fn i16_at(at: u64) -> i64 { std.bytes.load_i16_be(FONT, at).to_i64() }
+priv fn u32_at(at: u64) -> u64 { std.bytes.load_u32_be(FONT, at).to_u64() }
+
+priv fn table(name: str) -> u64 {
+    for i in 0..u16_at(4) {
+        let at = 12 + i * 16
+        if FONT[at..at + 4].eq(name) { return u32_at(at + 8) }
+    }
+    0
+}
+
+fn Font.open() -> Font {
+    let (head, hhea) = (table("head"), table("hhea"))
+    let font = Font {
+        units: u16_at(head + 18).to_i64(), glyphs: Map.new(), kerning: Map.new(), outlines: table("glyf"), offsets: table("loca")
+        long_offsets: u16_at(head + 50) == 1, widths: table("hmtx"), width_count: u16_at(hhea + 34)
+    }
+    let cmap = table("cmap")
+    for i in 0..u16_at(cmap + 2) {
+        let at = cmap + u32_at(cmap + 8 + i * 8)
+        if u16_at(at) == 4 {
+            font.read_characters(at)
+            break
+        }
+    }
+    // One table of pairs is all that this font has.
+    let kern = table("kern") + 4
+    for i in 0..u16_at(kern + 6) {
+        let at = kern + 14 + i * 6
+        font.kerning.insert(std.bytes.load_u32_be(FONT, at), i16_at(at + 4))
+    }
+    font
+}
+
+/// Ranges of characters, each with a shift or a list of glyphs.
+priv fn Font.read_characters(mut font: Font, at: u64) {
+    let size = u16_at(at + 6)
+    let (ends, starts, shifts, lists) = (at + 14, at + 16 + size, at + 16 + size * 2, at + 16 + size * 3)
+    for i in 0..size / 2 {
+        let list = lists + i * 2
+        let start = u16_at(starts + i * 2)
+        for char in start..=u16_at(ends + i * 2) {
+            if char == 0xffff { continue }
+            let glyph = char
+            if u16_at(list) != 0 { glyph = u16_at(list + u16_at(list) + (char - start) * 2) }
+            if u16_at(list) == 0 || glyph != 0 { glyph = (glyph + u16_at(shifts + i * 2)) % 0x10000 }
+            if glyph != 0 { font.glyphs.insert(char.to_u32(), glyph) }
+        }
+    }
+}
+
+priv fn Font.width(font: Font, glyph: u64) -> i64 { u16_at(font.widths + std.num.min(glyph, font.width_count - 1) * 4).to_i64() }
+
+/// Where the pen is before each character, in pixels, and after the last.
+///
+/// This is how Chrome 159 does it on Linux, because the letters of all existing drawings are where it put them: sizes
+/// are cut to hundredths of a pixel for its cache of fonts, and then to 64ths by FreeType. HarfBuzz gives each letter
+/// of a pair one half of their kerning.
+fn Font.pens(font: Font, text: str, size: f32, spacing: f32) -> Vec<f32> fails { Refused } {
+    if text.is_empty() { return [0.0] }
+    if size <= 0.0 { fail Refused { why: "text without a size" } }
+    // In pixels, and far more than anyone can see.
+    if size > 10000.0 { fail Refused { why: "text of this size" } }
+    let glyphs: Vec<u64> = []
+    for char in text.chars() {
+        let .Some(glyph) = font.glyphs.lookup(char) else { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the font does not have" } }
+        glyphs.push(glyph)
+    }
+    let cut = ((size * 100.0).floor().to_f64() / 100.0).to_f32().to_f64()
+    let steps = (cut * 64.0).to_i64()
+    let scale = ((cut * 65536.0).to_i64() << 16) / font.units
+    // In 65536ths of a pixel.
+    let widths = [font.width(glyph) * steps * 1024 / font.units for glyph in glyphs]
+    for i in 1..glyphs.len() {
+        let .Some(units) = font.kerning.lookup((glyphs[i - 1] << 16 | glyphs[i]).to_u32()) else { continue }
+        let kerning = (units * scale + 32768) >> 16
+        widths[i - 1] += kerning >> 1
+        widths[i] += kerning - (kerning >> 1)
+    }
+    let pens: Vec<f32> = [0.0]
+    for i in 0..widths.len() { pens.push(pens[i] + ((widths[i].to_f64() / 65536.0).to_f32() + spacing)) }
+    pens
+}
+
+/// The shape of a character, with `size` pixels to the font's units and the origin at the start of its line.
+fn Font.outline(font: Font, char: u32, size: f64) -> bloodink.Path fails { Refused } {
+    let path = bloodink.Path { steps: [], points: [] }
+    let .Some(glyph) = font.glyphs.lookup(char) else { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the font does not have" } }
+    let from = if font.long_offsets { u32_at(font.offsets + glyph * 4) } else { u16_at(font.offsets + glyph * 2) * 2 }
+    let to = if font.long_offsets { u32_at(font.offsets + glyph * 4 + 4) } else { u16_at(font.offsets + glyph * 2 + 2) * 2 }
+    if from == to { return path }
+    let at = font.outlines + from
+    if i16_at(at) < 0 { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the font makes from other characters" } }
+    let ends = [u16_at(at + 10 + i * 2) for i in 0..u16_at(at)]
+    let count = ends[ends.len() - 1] + 1
+    at += 10 + ends.len() * 2
+    at += 2 + u16_at(at)
+    let flags: Vec<u8> = []
+    while flags.len() < count {
+        let flag = FONT[at]
+        at += 1
+        flags.push(flag)
+        if flag & 8 != 0 {
+            for _ in 0..FONT[at] { flags.push(flag) }
+            at += 1
+        }
+    }
+    let (xs, ys): (Vec<f64>, Vec<f64>) = ([], [])
+    let scale = size / font.units.to_f64()
+    for (short, same, vertical) in [(2u8, 16u8, false), (4, 32, true)] {
+        let value: i64 = 0
+        for flag in flags {
+            if flag & short != 0 {
+                value += if flag & same != 0 { FONT[at].to_i64() } else { -FONT[at].to_i64() }
+                at += 1
+            } else if flag & same == 0 {
+                value += i16_at(at)
+                at += 2
+            }
+            if vertical { ys.push(-value.to_f64() * scale) } else { xs.push(value.to_f64() * scale) }
+        }
+    }
+    let first = 0u64
+    for end in ends {
+        let points = [bloodink.Point { x: xs[i], y: ys[i] } for i in first..end + 1]
+        let on = [flags[i] & 1 != 0 for i in first..end + 1]
+        add_contour(mut path, points, on)
+        first = end + 1
+    }
+    path
+}
+
+priv fn between(a: bloodink.Point, b: bloodink.Point, t: f64) -> bloodink.Point {
+    bloodink.Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+}
+
+/// A closed line of quadratic curves. Between two control points in a row there is a point that the file leaves out.
+priv fn add_contour(mut path: bloodink.Path, points: [bloodink.Point], on: [bool]) {
+    let n = points.len()
+    if n < 2 { return }
+    let pen = if on[0] { points[0] } else if on[n - 1] { points[n - 1] } else { between(points[0], points[n - 1], 0.5) }
+    path.steps.push(.Move)
+    path.points.push(pen)
+    for i in 0..n {
+        let next = (i + 1) % n
+        if on[i] {
+            pen = points[i]
+            path.steps.push(.Line)
+            path.points.push(pen)
+            continue
+        }
+        let end = if on[next] { points[next] } else { between(points[i], points[next], 0.5) }
+        path.steps.push(.Cubic)
+        path.points.push(between(pen, points[i], 2.0 / 3.0))
+        path.points.push(between(end, points[i], 2.0 / 3.0))
+        path.points.push(end)
+        pen = end
+    }
+    path.steps.push(.Close)
+}

@@ -1,0 +1,107 @@
+/// Everything the site needs to know about all drawings, as `pnpm drawings` used to write it.
+namespace ductus
+
+struct Entry {
+    /// The equation, which is also the name of the file.
+    name: str
+    release: str
+    tags: Vec<str>
+    text: str
+    author: str
+    source: str
+    featured: bool
+}
+
+/// Reads list.tsv, newest first.
+fn read_list(tsv: str) -> Vec<Entry> fails { Refused } {
+    let lines = std.text.trim_end(tsv).split("\n")
+    let columns = lines[0].split("\t")
+    let entries: Vec<Entry> = []
+    for i in 1..lines.len() {
+        let cells = lines[i].split("\t")
+        let entry = Entry { name: "", release: "", tags: [], text: "", author: "", source: "", featured: false }
+        for column in 0..std.num.min(columns.len(), cells.len()) {
+            let cell = cells[column].trim()
+            match columns[column].trim() {
+                "name" => { entry.name = cell },
+                "release" => { entry.release = cell },
+                "tags" => { entry.tags = [tag.trim() for tag in cell.split(",") if !tag.trim().is_empty()] },
+                "credit" => { entry.text = cell },
+                "author" => { entry.author = cell },
+                "source" => { entry.source = cell },
+                "featured" => { entry.featured = cell == "yes" },
+                _ => {},
+            }
+        }
+        if entry.name.is_empty() || !is_date(entry.release) { fail Refused { why: "line ${i + 1} of list.tsv, which needs a name and a date" } }
+        if entry.name.contains("/") { fail Refused { why: "the name ${entry.name}" } }
+        entries.push(move entry)
+    }
+    // Drawings of the same day stay in the order of the list.
+    entries.sort_by { a, b => std.text.cmp(b.release, a.release) }
+    entries
+}
+
+priv fn is_date(text: str) -> bool {
+    if text.len() != 10 { return false }
+    for i in 0..10 {
+        let c = text.byte(i)
+        if if i == 4 || i == 7 { c != '-' } else { c < '0' || c > '9' } { return false }
+    }
+    true
+}
+
+priv fn quote(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 2)
+    std.json.push_str(mut out, text)
+    out.into_str_lossy()
+}
+
+priv fn Finished.facts(f: Finished) -> str { "\"width\":${f.width},\"height\":${f.height},\"pen\":${quote(f.pen)}" }
+
+/// What the site knows about each drawing without opening its file.
+fn write_index(entries: [Entry], drawings: [Finished], about: Finished) -> str {
+    let lines: Vec<str> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let tags = std.text.join([quote(tag) for tag in e.tags], ",")
+        let source = if e.source.is_empty() { "" } else { ",\"source\":${quote(e.source)}" }
+        let credit = if e.author.is_empty() { "" } else { ",\"credit\":{\"text\":${quote(e.text)},\"author\":${quote(e.author)}$source}" }
+        lines.push("{\"name\":${quote(e.name)},\"release\":${quote(e.release)},\"tags\":[$tags]$credit,\"featured\":${e.featured},${drawings[i].facts()}}")
+    }
+    "{\"about\":{${about.facts()}},\"drawings\":[\n${std.text.join(lines, ",\n")}\n]}\n"
+}
+
+/// What the server puts inside the page: the shapes of all letters, every card, and the complete files of the drawings
+/// that can greet a visitor, which are the latest one and the latest of each tag.
+fn write_page(entries: [Entry], drawings: [Finished], about: Finished) -> str {
+    let shapes: Map<str, Vec<str>> = Map.new()
+    let cards: Vec<str> = []
+    let greetings: Vec<str> = []
+    let greeted: Set<str> = Set.new()
+    for i in 0..=entries.len() {
+        let is_about = i == entries.len()
+        let drawing = if is_about { about } else { drawings[i] }
+        let name: str = if is_about { "about" } else { entries[i].name.clone() }
+        for (letter, shape) in drawing.letters {
+            let known = shapes.get(letter) ?? []
+            if !known.contains(shape) {
+                known.push(shape.clone())
+                shapes.insert(letter.clone(), known)
+            }
+        }
+        cards.push("\t\t${quote(name)}: ${quote(drawing.card)}")
+        if is_about { continue }
+        let is_new = greeted.is_empty()
+        greeted.insert("")
+        for tag in entries[i].tags { if greeted.insert(tag.clone()) { is_new = true } }
+        if is_new {
+            // The same drawing can be on the board too, and names must be unique in a page.
+            let id = identify(name)
+            greetings.push("\t\t${quote(name)}: ${quote(drawing.svg.trim().replace("$id-", "in-$id-"))}")
+        }
+    }
+    let alphabet = ""
+    shapes.for_each { letter, parts => alphabet.push("<path id=\"l$letter\" d=\"${std.text.join(parts, "")}\"/>") }
+    "{\n\t\"alphabet\": ${quote(alphabet)},\n\t\"cards\": {\n${std.text.join(cards, ",\n")}\n\t},\n\t\"greetings\": {\n${std.text.join(greetings, ",\n")}\n\t}\n}\n"
+}
