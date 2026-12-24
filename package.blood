@@ -1,7 +1,7 @@
 /// Turns Illustrator exports into Whiteboard Comics that draw themselves.
 Package {
     name: "ductus"
-    version: "0.1.1"
+    version: "0.2.0"
     entry: "ductus.main"
     toolchain: "0.0.20"
     deps: [Dep { name: "bloodink", source: .Git { url: "https://github.com/Sheraff/bloodink", tag: "v0.1.0" }, caps: [.Clock, .Env, .Fs, .Stdio] }]
