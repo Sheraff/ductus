@@ -1,7 +1,7 @@
 // Prepares all drawings of whiteboard-comics and compares them with the ones in its repository.
 //   node tests/site.ts [whiteboard-comics]
 //
-// If Chrome made those, letters are up to half a unit from where it put them, as Ductus places them more precisely.
+// If Chrome made those, letters are up to 1.4 units from where it put them, as Ductus places them more precisely.
 // Everything else may only differ in how the last digit was rounded: a length by 0.1, a moment by 1 ms.
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
@@ -20,7 +20,7 @@ function dissect(text: string) {
 	const numbers: { value: number, most: number }[] = []
 	const rest = text.replace(/ (data-t|data-l|x|y|transform)=(\\?")([^"\\]*)/g, (_, name: string, quote: string, value: string) =>
 		` ${name}=${quote}${value.replace(/-?\d+(\.\d+)?/g, number => {
-			numbers.push({ value: Number(number), most: name === 'data-t' ? 1 : name === 'data-l' ? 0.1 : 0.5 })
+			numbers.push({ value: Number(number), most: name === 'data-t' ? 1 : name === 'data-l' ? 0.1 : 1.4 })
 			return '#'
 		})}`)
 	return { numbers, rest }
@@ -40,7 +40,7 @@ try {
 		if (x.rest !== y.rest || x.numbers.length !== y.numbers.length) { problems.push(`${file}: not the same drawing`); continue }
 		x.numbers.forEach(({ value, most }, i) => {
 			const off = Math.abs(value - y.numbers[i]!.value)
-			if (most === 0.5) furthest = Math.max(furthest, off)
+			if (most === 1.4) furthest = Math.max(furthest, off)
 			else if (off > 0) rounded++
 			if (off > most + 1e-9) problems.push(`${file}: ${value} instead of ${y.numbers[i]!.value}`)
 		})

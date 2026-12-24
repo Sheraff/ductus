@@ -69,26 +69,19 @@ test "broken path data is refused" {
     }
 }
 
-/// Positions that Chrome 159 gave.
-test "text is where Chrome puts it" {
+/// Illustrator says where it starts a new piece of a line, so these are its own positions.
+test "text is where Illustrator puts it" {
     let font = Font.open()
-    // (being)⋂(aspiration)=worth, which has no size of its own.
-    let zoom = Matrix {}.zoom(screen_scale(.None, 529.0, 326.5))
-    let runs = [
-        Run { text: "what", start: .Some(Spot { x: 0.0, y: 0.0 }), size: 30.74, spacing: 0.0, pen: "#000000" }
-        Run { text: "you are", start: .Some(Spot { x: -17.8, y: 30.0 }), size: 30.74, spacing: 0.0, pen: "#000000" }
-    ]
-    let (spots, pens): (Vec<Spot>, Vec<f32>) = ([], [])
-    place_runs(font, runs, zoom, mut spots, mut pens)?
-    let what: Vec<f32> = [0.0, 25.35956382751465, 43.24466323852539, 60.3385009765625]
-    let you: Vec<f32> = [-17.799997329711914, -5.963789463043213, 12.601399421691895, 30.277238845825195, 41.65569305419922, 59.51463317871094, 76.14418029785156]
-    assert [s.x for s in spots[..4]] == what
-    assert [s.x for s in spots[4..]] == you
-    // (being)⋂(questions)=impressions, which has one.
-    zoom = Matrix {}.zoom(screen_scale(.Some((487.6, 281.8)), 487.6, 281.8))
-    let who: Vec<f32> = [0.0, 25.34407615661621, 43.21930694580078]
-    place_runs(font, [Run { text: "who", start: .None, size: 30.74, spacing: 0.0, pen: "" }], zoom, mut spots, mut pens)?
-    assert [s.x for s in spots] == who
+    let starts: Vec<f64> = []
+    for (text, want) in [("wha", 43.26f64), ("inse", 41.46), ("jealo", 66.7), ("po", 16.12)] {
+        font.place(text, 30.74, 0.0, mut starts)?
+        assert close(starts[starts.len() - 1], want, 0.006)
+    }
+    // Kerning pulls the second letter all the way: 595 units and 51 less.
+    font.place("at", 1024.0, 0.0, mut starts)?
+    assert starts == [0.0, 544.0]
+    font.place("a t", 1024.0, 10.0, mut starts)?
+    assert starts[2] == 595.0 + 379.0 + 20.0
 }
 
 priv fn write_path(path: bloodink.Path, x: f64, y: f64) -> str {
@@ -246,7 +239,6 @@ test "what cannot be drawn is refused" {
     assert refusal("$HEAD$ERASER<text font-size=\"30\" font-family=\"'Arial'\">a</text></svg>") == "the font 'Arial'"
     assert refusal("$HEAD$ERASER<text font-size=\"30\">a日</text></svg>") == "\"日\", which the font does not have"
     assert refusal("$HEAD$ERASER<text>a</text></svg>") == "text without a size"
-    assert refusal("$HEAD$ERASER<text font-size=\"3e9\">a</text></svg>") == "text of this size"
     assert refusal("$HEAD$ERASER$line/>") == "a file that ends too early"
     assert refusal("$HEAD$ERASER<line x1=\"0") == "the file ends inside a tag"
     assert refusal("") == "a file that is not an SVG"

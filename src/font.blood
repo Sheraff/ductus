@@ -80,42 +80,21 @@ priv fn Font.kerning(font: Font, left: u64, right: u64) -> i64 {
 
 priv fn Font.width(font: Font, glyph: u64) -> i64 { u16_at(font.widths + std.num.min(glyph, font.width_count - 1) * 4).to_i64() }
 
-/// Where the pen is before each character, in pixels, and after the last.
-///
-/// This is how Chrome 159 does it on Linux, because the letters of all existing drawings are where it put them: sizes
-/// are cut to hundredths of a pixel for its cache of fonts, and then to 64ths by FreeType. HarfBuzz gives each letter
-/// of a pair one half of their kerning.
-fn Font.pens(font: Font, text: str, size: f32, spacing: f32, mut pens: Vec<f32>) fails { Refused } {
-    pens.clear()
-    pens.push(0.0)
+/// Where each character starts, in units of the drawing. Illustrator sets text the same way: widths and kerning as they are
+/// in the font, without rounding them to the pixels of a screen.
+fn Font.place(font: Font, text: str, size: f64, spacing: f64, mut starts: Vec<f64>) fails { Refused } {
+    starts.clear()
     if text.is_empty() { return }
     if size <= 0.0 { fail Refused { why: "text without a size" } }
-    // In pixels, and far more than anyone can see.
-    if size > 10000.0 { fail Refused { why: "text of this size" } }
-    let cut = ((size * 100.0).floor().to_f64() / 100.0).to_f32().to_f64()
-    let steps = (cut * 64.0).to_i64()
-    let scale = ((cut * 65536.0).to_i64() << 16) / font.units
-    let pen: f32 = 0.0
-    // The letter before, and how wide it is, in 65536ths of a pixel.
+    let scale = size / font.units.to_f64()
+    let pen = 0.0f64
     let left: Option<u64> = .None
-    let width: i64 = 0
     for char in text.chars() {
         let glyph = font.glyph(char)?
-        let own = font.width(glyph) * steps * 1024 / font.units
-        if left is .Some(before) {
-            let units = font.kerning(before, glyph)
-            if units != 0 {
-                let kerning = (units * scale + 32768) >> 16
-                width += kerning >> 1
-                own += kerning - (kerning >> 1)
-            }
-            pen += (width.to_f64() / 65536.0).to_f32() + spacing
-            pens.push(pen)
-        }
+        if left is .Some(before) { pen += (font.width(before) + font.kerning(before, glyph)).to_f64() * scale + spacing }
+        starts.push(pen)
         left = .Some(glyph)
-        width = own
     }
-    pens.push(pen + ((width.to_f64() / 65536.0).to_f32() + spacing))
 }
 
 /// The shape of a character, with `size` pixels to the font's units and the origin at the start of its line.

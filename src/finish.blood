@@ -35,7 +35,7 @@ struct Drawing {
 
     /// What follows is only known while reading.
     priv id: str
-    priv screen: f64
+    priv is_open: bool
     priv preserve: bool
     priv items: Vec<Item>
     priv pens: Vec<str>
@@ -45,15 +45,15 @@ struct Drawing {
     priv texts: std.bytes.Bytes
     /// The pen of the last letters on the card, if they are still together.
     priv card_pen: Option<u64>
-    priv spots: Vec<Spot>
-    priv steps: Vec<f32>
+    /// Where the characters of a run start.
+    priv starts: Vec<f64>
 }
 
 fn Drawing.new() -> Drawing {
     Drawing {
-        svg: std.bytes.Bytes.new(), card: std.bytes.Bytes.new(), width: "", height: "", pen: "", letters: [], id: "", screen: 0.0
+        svg: std.bytes.Bytes.new(), card: std.bytes.Bytes.new(), width: "", height: "", pen: "", letters: [], id: "", is_open: false
         preserve: false, items: [], pens: [], body: std.bytes.Bytes.new(), definitions: std.bytes.Bytes.new()
-        texts: std.bytes.Bytes.new(), card_pen: .None, spots: [], steps: []
+        texts: std.bytes.Bytes.new(), card_pen: .None, starts: []
     }
 }
 
@@ -98,7 +98,7 @@ priv const ON_SVG: str = " version id xmlns xmlns:xlink x y width height viewBox
 fn Drawing.finish(mut draft: Drawing, d: [u8], name: str, alphabet: Alphabet) fails { Refused } {
     let m = Markup.new()
     draft.id = identify(name)
-    draft.screen = 0.0
+    draft.is_open = false
     draft.letters.clear()
     draft.items.clear()
     draft.pens.clear()
@@ -124,13 +124,9 @@ fn Drawing.finish(mut draft: Drawing, d: [u8], name: str, alphabet: Alphabet) fa
             m.only(d, ON_SVG)?
             read_numbers(m.raw(d, "viewBox"), mut box)?
             if box[0] != 0.0 || box[1] != 0.0 || box[2] <= 0.0 || box[3] <= 0.0 { fail Refused { why: "the viewBox" } }
-            let has_size = m.find(d, "width").is_some()
-            if has_size != m.find(d, "height").is_some() { fail Refused { why: "a drawing with half a size" } }
-            let size: Option<(f32, f32)> = .None
-            if has_size { size = .Some((m.number(d, "width")?, m.number(d, "height")?)) }
-            draft.screen = screen_scale(size, box[2], box[3])
+            draft.is_open = true
             draft.preserve = m.get(d, "xml:space") == "preserve"
-        } else if draft.screen == 0.0 {
+        } else if !draft.is_open {
             fail Refused { why: "a file that is not an SVG" }
         } else if m.is(d, "g") {
             m.only(d, " id ")?
@@ -148,7 +144,7 @@ fn Drawing.finish(mut draft: Drawing, d: [u8], name: str, alphabet: Alphabet) fa
         }
         if !m.closes { open.push(count) }
     }
-    if draft.screen == 0.0 { fail Refused { why: "a file that is not an SVG" } }
+    if !draft.is_open { fail Refused { why: "a file that is not an SVG" } }
     if !open.is_empty() { fail Refused { why: "a file that ends too early" } }
     let .Some(way) = eraser else { fail Refused { why: "a drawing without the white eraser as its first path" } }
     draft.width = round(box[2].to_f64())
@@ -251,7 +247,7 @@ priv fn Markup.style(m: Markup, d: [u8], around: Run) -> Run fails { Refused } {
     let fill = m.get(d, "fill")
     if !fill.is_empty() && !is_color(fill) { fail Refused { why: "the color $fill" } }
     Run {
-        text: "", start: .None, pen: if fill.is_empty() { around.pen.clone() } else { fill }
+        text: "", start: Spot { x: 0.0, y: 0.0 }, pen: if fill.is_empty() { around.pen.clone() } else { fill }
         size: if m.find(d, "font-size").is_some() { m.number(d, "font-size")? } else { around.size }
         spacing: if m.find(d, "letter-spacing").is_some() { m.number(d, "letter-spacing")? } else { around.spacing }
     }
@@ -261,7 +257,7 @@ priv fn Markup.style(m: Markup, d: [u8], around: Run) -> Run fails { Refused } {
 priv fn Drawing.write(mut draft: Drawing, mut m: Markup, d: [u8], group: u64, alphabet: Alphabet) fails { Refused } {
     m.only(d, ON_TEXT)?
     let matrix = read_matrix(m.get(d, "transform"))?
-    let whole = m.style(d, Run { text: "", start: .None, size: 0.0, spacing: 0.0, pen: "#000000" })?
+    let whole = m.style(d, Run { text: "", start: Spot { x: 0.0, y: 0.0 }, size: 0.0, spacing: 0.0, pen: "#000000" })?
     let runs: Vec<Run> = []
     let inside = false
     while m.next(d)? {
@@ -271,7 +267,7 @@ priv fn Drawing.write(mut draft: Drawing, mut m: Markup, d: [u8], group: u64, al
             m.only(d, " x y fill font-family font-size letter-spacing ")?
             if m.find(d, "x").is_none() || m.find(d, "y").is_none() { fail Refused { why: "a <tspan> without a place" } }
             let run = m.style(d, whole)?
-            run.start = .Some(Spot { x: m.number(d, "x")?, y: m.number(d, "y")? })
+            run.start = Spot { x: m.number(d, "x")?, y: m.number(d, "y")? }
             runs.push(move run)
             inside = !m.closes
         } else if m.is(d, "tspan") && !m.opens && inside {
@@ -337,17 +333,15 @@ priv fn push_place(mut out: std.bytes.Bytes, x: str, y: str) {
 
 /// Adds the strokes of a text, and the text itself for people who select it.
 priv fn Drawing.set(mut draft: Drawing, matrix: Matrix, runs: [Run], group: u64, alphabet: Alphabet) fails { Refused } {
-    place_runs(alphabet.font, runs, matrix.zoom(draft.screen), mut draft.spots, mut draft.steps)?
     draft.texts.push_str("<text ")
     push_matrix(mut draft.texts, matrix)
     draft.texts.push_str(" font-size=\"$FONT_SIZE\">")
-    let i = 0u64
     // Runs at the same height are one line.
     let height: Option<f32> = .None
     let line = ""
     for run in runs {
         if run.text.is_empty() { continue }
-        let first = draft.spots[i]
+        let first = run.start
         if height != Option.Some(first.y) {
             draft.end_line(height.is_some(), line)
             line = ""
@@ -357,16 +351,17 @@ priv fn Drawing.set(mut draft: Drawing, matrix: Matrix, runs: [Run], group: u64,
             height = .Some(first.y)
         }
         line.push(run.text)
-        // What is printed for people is what style sheets say, which has six digits.
-        let scale = ((std.num.parse_f64(round(run.size.to_f64(), 4)) ?? 0.0) / FONT_SIZE).to_f32()
+        alphabet.font.place(run.text, run.size.to_f64(), run.spacing.to_f64(), mut draft.starts)?
+        let scale = run.size.to_f64() / FONT_SIZE
+        let i = 0u64
         let pen = draft.pen_of(run.pen)
         for char in run.text.chars() {
-            let at = draft.spots[i]
+            let start = first.x.to_f64() + draft.starts[i]
             i += 1
             if char == ' ' || char == 0xa0 { continue }
             let .Some(which) = alphabet.find(same_shape(char)) else { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the alphabet does not have" } }
             let glyph = alphabet.glyphs[which]
-            draft.place_letter(which, glyph, matrix.moved(at.x, at.y).scaled(scale).moved(glyph.x.to_f32(), (10.0 - glyph.height + glyph.y).to_f32()), pen, group)
+            draft.place_letter(which, glyph, matrix.moved(start, first.y.to_f64()).scaled(scale).moved(glyph.x, 10.0 - glyph.height + glyph.y), pen, group)
         }
     }
     draft.end_line(height.is_some(), line)

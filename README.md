@@ -26,9 +26,7 @@ All 194 drawings, on a Ryzen 9 9955HX:
 ## How it works
 
 - **Lengths** (`src/length.blood`) are integrated along each curve.
-- **Text** (`src/layout.blood`, `src/font.blood`) is where Chrome 159 puts it, down to how it cuts font sizes to hundredths of
-  a pixel, splits the kerning of a pair between both letters, and snaps them to 64ths of a pixel on a page that is 1264
-  pixels wide.
+- **Text** (`src/layout.blood`, `src/font.blood`) is set like in Illustrator, with the widths and the kerning of the font.
 - **Letters** (`src/alphabet.blood`) are moved to where they cover most of the font's own. Both are compared as bitmaps with
   one bit per pixel, 64 at a time: first small, to find about where they fit, then large, to find it to a 20th of a unit.
 - **The timeline and the files** are in `src/finish.blood` and `src/site.blood`.
@@ -38,12 +36,20 @@ the same few buffers. Path data is read by [Bloodink](https://github.com/Sheraff
 
 ## Compared with Chrome
 
-- **Letters sit better.** Chrome's hinting bent the font before the comparison, and the script looked only at quarters of a
-  unit. Measured at 20 times the size, 58 of 60 letters now cover the font better and none worse: what sticks out or is
-  missing went from 943 to 775 square units, and 773 is the least there can be. Letters move by up to 0.4 units.
-- **Everything else is the same**, but for 12 numbers in all drawings whose last digit is rounded differently: moments by
-  1 ms, lengths by 0.1.
-- The site's own tests, which compare pixels with the Illustrator files, pass.
+The script that this replaces asked Chrome where each letter starts. The answer leaves out half of the kerning and is rounded
+to the pixels of a screen, so letters were up to 1.3 units from where Illustrator has them. It also compared letters with a font
+that hinting had bent.
+
+| Ink that is not where it is in the Illustrator file, at 9 times the size | |
+|---|---|
+| With Chrome | 137,633 square units |
+| Ductus | 66,169 square units |
+
+It is less in every one of the 184 drawings compared. The rest is there because the letters are drawn by hand: they do not have
+quite the shape of the font's, wherever they are.
+
+Everything else is the same, but for 12 lengths and times whose last digit is rounded differently. The site's own tests, which
+compare pixels with the Illustrator files, pass.
 
 ## Limits
 
