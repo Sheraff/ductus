@@ -45,6 +45,8 @@ struct Drawing {
     priv texts: std.bytes.Bytes
     /// The pen of the last letters on the card, if they are still together.
     priv card_pen: Option<u64>
+    /// The color and position shared by all strokes of the current letter.
+    priv stroke_attrs: std.bytes.Bytes
     priv path: Path
     /// Where the characters of a run start.
     priv starts: Vec<f64>
@@ -58,7 +60,7 @@ fn Drawing.new() -> Drawing {
     Drawing {
         svg: std.bytes.Bytes.new(), card: std.bytes.Bytes.new(), width: "", height: "", pen: "", letters: [], id: "", is_open: false
         preserve: false, items: [], pens: [], body: std.bytes.Bytes.new(), definitions: std.bytes.Bytes.new()
-        texts: std.bytes.Bytes.new(), card_pen: .None, path: Path.new(), starts: [], markup: Markup.new(), open: []
+        texts: std.bytes.Bytes.new(), card_pen: .None, stroke_attrs: std.bytes.Bytes.new(), path: Path.new(), starts: [], markup: Markup.new(), open: []
         seen_letters: [0u64; 2]
     }
 }
@@ -348,34 +350,18 @@ priv fn collapse(mut runs: Vec<Run>) {
     }
 }
 
-priv fn matrix_prefix(m: Matrix) -> str {
-    let out = std.bytes.Bytes.with_capacity(48)
+priv fn push_matrix_prefix(mut out: std.bytes.Bytes, m: Matrix) {
     out.push_str("transform=\"matrix(")
     for n in [m.a, m.b, m.c, m.d] {
         push_round(mut out, n, 4)
         out.push_byte(' ')
     }
-    out.into_str_lossy()
 }
 
-priv fn push_matrix(mut out: std.bytes.Bytes, m: Matrix) {
-    out.push_str("transform=\"matrix(")
-    for n in [m.a, m.b, m.c, m.d] {
-        push_round(mut out, n, 4)
-        out.push_byte(' ')
-    }
+priv fn push_matrix_end(mut out: std.bytes.Bytes, m: Matrix) {
     push_round(mut out, m.e)
     out.push_byte(' ')
     push_round(mut out, m.f)
-    out.push_str(")\"")
-}
-
-@inline
-priv fn push_matrix_xy(mut out: std.bytes.Bytes, prefix: str, x: str, y: str) {
-    out.push_str(prefix)
-    out.push_str(x)
-    out.push_byte(' ')
-    out.push_str(y)
     out.push_str(")\"")
 }
 
@@ -391,7 +377,8 @@ priv fn push_place(mut out: std.bytes.Bytes, x: str, y: str) {
 /// Adds the strokes of a text, and the text itself for people who select it.
 priv fn Drawing.set(mut draft: Drawing, matrix: Matrix, runs: [Run], group: u64, alphabet: Alphabet) fails { Refused } {
     draft.texts.push_str("<text ")
-    push_matrix(mut draft.texts, matrix)
+    push_matrix_prefix(mut draft.texts, matrix)
+    push_matrix_end(mut draft.texts, matrix)
     draft.texts.push_str(" font-size=\"$FONT_SIZE\">")
     // Runs at the same height are one line.
     let height: Option<f32> = .None
@@ -410,11 +397,18 @@ priv fn Drawing.set(mut draft: Drawing, matrix: Matrix, runs: [Run], group: u64,
         line.push(run.text)
         alphabet.font.place(run.text, run.size.to_f64(), run.spacing.to_f64(), mut draft.starts)?
         let scale = run.size.to_f64() / FONT_SIZE
-        let run_m = matrix.scaled(scale)
-        let is_flat = (run_m.a - 1.0).abs() < 1.0e-3 && (run_m.d - 1.0).abs() < 1.0e-3 && run_m.b.abs() < 1.0e-3 && run_m.c.abs() < 1.0e-3
-        let prefix = if is_flat { "" } else { matrix_prefix(run_m) }
-        let i = 0u64
+        let scaled = matrix.scaled(scale)
+        let is_flat = (scaled.a - 1.0).abs() < 1.0e-3 && (scaled.d - 1.0).abs() < 1.0e-3 && scaled.b.abs() < 1.0e-3 && scaled.c.abs() < 1.0e-3
         let pen = draft.pen_of(run.pen)
+        // Each stroke in this run shares its color and the first four numbers of its matrix.
+        draft.stroke_attrs.clear()
+        draft.stroke_attrs.push_str("\" stroke=\"")
+        draft.stroke_attrs.push_str(draft.pens[pen])
+        draft.stroke_attrs.push_str("\" ")
+        let position = draft.stroke_attrs.len()
+        if !is_flat { push_matrix_prefix(mut draft.stroke_attrs, scaled) }
+        let prefix = Span { from: position, to: draft.stroke_attrs.len() }
+        let i = 0u64
         for char in run.text.chars() {
             let start = first.x.to_f64() + draft.starts[i]
             i += 1
@@ -422,7 +416,7 @@ priv fn Drawing.set(mut draft: Drawing, matrix: Matrix, runs: [Run], group: u64,
             let .Some(which) = alphabet.find(same_shape(char)) else { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the alphabet does not have" } }
             let glyph = alphabet.glyphs[which]
             let placed = matrix.moved(start, first.y.to_f64()).scaled(scale).moved(glyph.x, 10.0 - glyph.height + glyph.y)
-            draft.place_letter(which, glyph, placed.e, placed.f, is_flat, prefix, pen, group)
+            draft.place_letter(which, glyph, placed, prefix, pen, group)
         }
     }
     draft.end_line(height.is_some(), line)
@@ -457,7 +451,7 @@ priv fn Drawing.define(mut draft: Drawing, glyph: Glyph) {
     draft.definitions = move out
 }
 
-priv fn Drawing.place_letter(mut draft: Drawing, which: u64, glyph: Glyph, e: f64, f: f64, is_flat: bool, prefix: str, pen: u64, group: u64) {
+priv fn Drawing.place_letter(mut draft: Drawing, which: u64, glyph: Glyph, m: Matrix, prefix: Span, pen: u64, group: u64) {
     let is_new = if which < 128 {
         let bit = 1u64 << (which & 63)
         let word = draft.seen_letters[which >> 6]
@@ -474,14 +468,22 @@ priv fn Drawing.place_letter(mut draft: Drawing, which: u64, glyph: Glyph, e: f6
         draft.letters.push(which)
         draft.define(glyph)
     }
-    let (x, y) = (round(e), round(f))
     // One reference draws all strokes of a letter.
     draft.take_card_pen(.Some(pen))
     draft.card.push_str("<use href=\"#l")
     draft.card.push_str(glyph.name)
     draft.card.push_str("\" ")
-    // One decimal is enough on the wall.
-    if is_flat { push_place(mut draft.card, shorter(x), shorter(y)) } else { push_matrix_xy(mut draft.card, prefix, x, y) }
+    // Keep the color and any matrix prefix, replacing the previous letter's coordinates.
+    draft.stroke_attrs.truncate(prefix.to)
+    if prefix.from == prefix.to {
+        // One decimal is enough on the wall.
+        let (x, y) = (round(m.e), round(m.f))
+        push_place(mut draft.card, shorter(x), shorter(y))
+        push_place(mut draft.stroke_attrs, x, y)
+    } else {
+        push_matrix_end(mut draft.stroke_attrs, m)
+        draft.card.push_bytes(draft.stroke_attrs.view_range(prefix.from, draft.stroke_attrs.len()))
+    }
     draft.card.push_str("/>")
     for i in 0..glyph.strokes.len() {
         draft.body.push_str("<use href=\"#")
@@ -489,10 +491,7 @@ priv fn Drawing.place_letter(mut draft: Drawing, which: u64, glyph: Glyph, e: f6
         draft.body.push_str("-")
         draft.body.push_str(glyph.name)
         draft.body.push_u64(i)
-        draft.body.push_str("\" stroke=\"")
-        draft.body.push_str(draft.pens[pen])
-        draft.body.push_str("\" ")
-        if is_flat { push_place(mut draft.body, x, y) } else { push_matrix_xy(mut draft.body, prefix, x, y) }
+        draft.body.push_bytes(draft.stroke_attrs)
         draft.items.push(Item { group, pen, kind: .Letter, ms: 10.0 + glyph.strokes[i].length * 0.6, end: draft.body.len() })
     }
 }

@@ -178,6 +178,26 @@ test "a drawing gets strokes, a timeline and its text" {
     assert !f.card_text().contains("data-") && !f.card_text().contains("pathLength")
 }
 
+test "strokes share a letter's position and pick up the next run's color and size" {
+    let alphabet = Alphabet.new()
+    alphabet.learn("a", BLOCK, mut Desk.new())?
+    // Two strokes at a known offset, independent of how the block fits the font.
+    alphabet.glyphs[0].x = 0.0
+    alphabet.glyphs[0].y = 0.0
+    let second = alphabet.glyphs[0].strokes[0].clone()
+    alphabet.glyphs[0].strokes.push(move second)
+    let large = "<tspan x=\"3\" y=\"60\" font-size=\"61.48\" fill=\"#123456\">aa</tspan>"
+    let small = "<tspan x=\"72.34\" y=\"60\" font-size=\"30.74\" fill=\"#654321\">a</tspan>"
+    let drawing = Drawing.new()
+    drawing.finish("$HEAD$ERASER<text>$large$small</text></svg>", "test", alphabet)?
+    let svg = drawing.text()
+    assert std.text.count(svg, "stroke=\"#123456\" transform=\"matrix(2 0 0 2 ") == 4
+    assert std.text.count(svg, "transform=\"matrix(2 0 0 2 3 7)\"") == 2
+    assert std.text.count(svg, "stroke=\"#654321\" x=\"72.34\" y=\"33.5\"") == 2
+    assert std.text.count(drawing.card_text(), "transform=\"matrix(2 0 0 2 3 7)\"") == 1
+    assert drawing.card_text().contains("x=\"72.3\" y=\"33.5\"")
+}
+
 test "busy drawings take 8 seconds" {
     let line = "<line fill=\"none\" stroke=\"#000000\" x1=\"0\" y1=\"0\" x2=\"390\" y2=\"0\"/>"
     let svg = finished(std.text.repeat(line, 40))?.text()
