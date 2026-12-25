@@ -1,7 +1,6 @@
 /// How long the way of a pen is.
 namespace ductus
 
-@inline
 priv fn distance(a: Spot, b: Spot) -> f64 {
     let (x, y) = ((b.x - a.x).to_f64(), (b.y - a.y).to_f64())
     (x * x + y * y).sqrt().to_f32().to_f64()
@@ -11,19 +10,19 @@ priv fn distance(a: Spot, b: Spot) -> f64 {
 /// the same.
 priv const LOOKS: [f64; 4] = [0.183434642495649805, 0.525532409916328986, 0.796666477413626740, 0.960289856497536232]
 priv const WEIGHTS: [f64; 4] = [0.362683783378361983, 0.313706645877887287, 0.222381034453374471, 0.101228536290376259]
-/// Four-point Gauss-Legendre on [0, 1], used to check whether a single eight-point pass is already accurate.
-priv const LOOKS4: [f64; 4] = [0.069431844202973712, 0.330009478207571868, 0.669990521792428132, 0.930568155797026288]
-priv const WEIGHTS4: [f64; 4] = [0.173927422568726929, 0.326072577431273071, 0.326072577431273071, 0.173927422568726929]
 
-/// A third of a cubic's derivative in monomial form: `(p * t + q) * t + r`.
+/// A cubic by how fast the pen goes: the differences of its points.
 @derive(Copy)
-priv struct Speed { px: f64, py: f64, qx: f64, qy: f64, rx: f64, ry: f64 }
+priv struct Speed { ax: f64, ay: f64, bx: f64, by: f64, cx: f64, cy: f64 }
 
-/// A third of how fast the pen is at four moments.
+/// How fast the pen is at four moments.
 @inline
 priv fn Speed.at(s: Speed, t: simd<f64, 4>) -> simd<f64, 4> {
-    let x = (std.simd.f64x4.splat(s.px) * t + std.simd.f64x4.splat(s.qx)) * t + std.simd.f64x4.splat(s.rx)
-    let y = (std.simd.f64x4.splat(s.py) * t + std.simd.f64x4.splat(s.qy)) * t + std.simd.f64x4.splat(s.ry)
+    let r = std.simd.f64x4.splat(1.0) - t
+    let three = std.simd.f64x4.splat(3.0)
+    let (a, b, c) = (three * r * r, std.simd.f64x4.splat(6.0) * r * t, three * t * t)
+    let x = a * std.simd.f64x4.splat(s.ax) + b * std.simd.f64x4.splat(s.bx) + c * std.simd.f64x4.splat(s.cx)
+    let y = a * std.simd.f64x4.splat(s.ay) + b * std.simd.f64x4.splat(s.by) + c * std.simd.f64x4.splat(s.cy)
     (x * x + y * y).sqrt()
 }
 
@@ -38,20 +37,16 @@ priv fn Speed.over(s: Speed, from: f64, to: f64) -> f64 {
 priv fn Speed.length(s: Speed, from: f64, to: f64, known: f64, depth: u64) -> f64 {
     let middle = (from + to) / 2.0
     let (a, b) = (s.over(from, middle), s.over(middle, to))
-    if depth == 0 || (a + b - known).abs() < 1.0e-7 / 3.0 { return a + b }
+    if depth == 0 || (a + b - known).abs() < 1.0e-7 { return a + b }
     s.length(from, middle, a, depth - 1) + s.length(middle, to, b, depth - 1)
 }
 
 priv fn cubic_length(a: Spot, b: Spot, c: Spot, d: Spot) -> f64 {
-    let (ax, ay) = (b.x.to_f64() - a.x.to_f64(), b.y.to_f64() - a.y.to_f64())
-    let (bx, by) = (c.x.to_f64() - b.x.to_f64(), c.y.to_f64() - b.y.to_f64())
-    let (cx, cy) = (d.x.to_f64() - c.x.to_f64(), d.y.to_f64() - c.y.to_f64())
-    let s = Speed { px: ax - 2.0 * bx + cx, py: ay - 2.0 * by + cy, qx: 2.0 * (bx - ax), qy: 2.0 * (by - ay), rx: ax, ry: ay }
-    let g8 = s.over(0.0, 1.0)
-    let sum4 = s.at(std.simd.f64x4.from_array(LOOKS4)) * std.simd.f64x4.from_array(WEIGHTS4)
-    let g4 = sum4.lane(0) + sum4.lane(1) + sum4.lane(2) + sum4.lane(3)
-    if (g8 - g4).abs() < 1.0e-7 / 3.0 { return g8 * 3.0 }
-    s.length(0.0, 1.0, g8, 16) * 3.0
+    let s = Speed {
+        ax: b.x.to_f64() - a.x.to_f64(), ay: b.y.to_f64() - a.y.to_f64(), bx: c.x.to_f64() - b.x.to_f64()
+        by: c.y.to_f64() - b.y.to_f64(), cx: d.x.to_f64() - c.x.to_f64(), cy: d.y.to_f64() - c.y.to_f64()
+    }
+    s.length(0.0, 1.0, s.over(0.0, 1.0), 16)
 }
 
 fn Path.length(p: Path) -> f64 {
