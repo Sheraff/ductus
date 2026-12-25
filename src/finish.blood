@@ -528,18 +528,17 @@ priv fn Item.pause(item: Item, last: Item) -> f64 {
 /// Puts everything together, now that it is known how long it takes.
 priv fn Drawing.assemble(mut draft: Drawing, eraser: [u8]) {
     let end = 0.0f64
+    draft.pen = "#AD123C"
+    let has_pen = false
     for i in 0..draft.items.len() {
         let item = draft.items[i]
         if i > 0 { end += item.pause(draft.items[i - 1]) }
         end += item.ms
-    }
-    draft.pen = "#AD123C"
-    for pen in draft.pens {
-        let color = std.text.ascii_upper_str(pen)
-        if !DARK.contains(color) {
-            draft.pen = move color
-            break
-        }
+        if has_pen || (i > 0 && draft.items[i - 1].pen == item.pen) { continue }
+        let color = std.text.ascii_upper_str(draft.pens[item.pen])
+        if DARK.contains(color) { continue }
+        draft.pen = move color
+        has_pen = true
     }
     let squeeze = if end > LONGEST { LONGEST / end } else { 1.0 }
     draft.take_card_pen(.None)
