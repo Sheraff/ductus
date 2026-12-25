@@ -1,0 +1,19 @@
+{
+	"name": "@sheraff/ductus",
+	"version": "0.2.1",
+	"description": "Prepares the drawings of Whiteboard Comics: Illustrator exports in, SVGs that draw themselves out",
+	"license": "MIT AND Apache-2.0",
+	"private": true,
+	"type": "module",
+	"repository": "github:Sheraff/ductus",
+	"bin": "ductus",
+	"files": [
+		"ductus"
+	],
+	"os": [
+		"linux"
+	],
+	"cpu": [
+		"x64"
+	]
+}
