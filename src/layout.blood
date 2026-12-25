@@ -8,6 +8,8 @@ struct Run { text: str, start: Spot, size: f32, spacing: f32, pen: str }
 @derive(Copy)
 struct Matrix { a: f64 = 1.0, b: f64 = 0.0, c: f64 = 0.0, d: f64 = 1.0, e: f64 = 0.0, f: f64 = 0.0 }
 
+@inline
 fn Matrix.moved(m: Matrix, x: f64, y: f64) -> Matrix { Matrix { e: m.a * x + m.c * y + m.e, f: m.b * x + m.d * y + m.f, ..m } }
 
+@inline
 fn Matrix.scaled(m: Matrix, s: f64) -> Matrix { Matrix { a: m.a * s, b: m.b * s, c: m.c * s, d: m.d * s, ..m } }

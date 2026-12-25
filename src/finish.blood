@@ -48,13 +48,18 @@ struct Drawing {
     priv path: Path
     /// Where the characters of a run start.
     priv starts: Vec<f64>
+    priv markup: Markup
+    priv open: Vec<u64>
+    /// Fast membership check for `letters` indices < 128.
+    priv seen_letters: [u64; 2]
 }
 
 fn Drawing.new() -> Drawing {
     Drawing {
         svg: std.bytes.Bytes.new(), card: std.bytes.Bytes.new(), width: "", height: "", pen: "", letters: [], id: "", is_open: false
         preserve: false, items: [], pens: [], body: std.bytes.Bytes.new(), definitions: std.bytes.Bytes.new()
-        texts: std.bytes.Bytes.new(), card_pen: .None, path: Path.new(), starts: []
+        texts: std.bytes.Bytes.new(), card_pen: .None, path: Path.new(), starts: [], markup: Markup.new(), open: []
+        seen_letters: [0u64; 2]
     }
 }
 
@@ -97,10 +102,18 @@ priv const ON_SVG: str = " version id xmlns xmlns:xlink x y width height viewBox
 
 /// Reads an export and replaces the drawing by it.
 fn Drawing.finish(mut draft: Drawing, d: [u8], name: str, alphabet: Alphabet) fails { Refused } {
-    let m = Markup.new()
+    let m = std.mem.replace(mut draft.markup, Markup.new())
+    m.at = 0
+    m.name = NOWHERE
+    m.before = NOWHERE
+    m.opens = false
+    m.closes = false
+    m.names.clear()
+    m.values.clear()
     draft.id = identify(name)
     draft.is_open = false
     draft.letters.clear()
+    draft.seen_letters = [0u64; 2]
     draft.items.clear()
     draft.pens.clear()
     draft.card_pen = .None
@@ -111,7 +124,8 @@ fn Drawing.finish(mut draft: Drawing, d: [u8], name: str, alphabet: Alphabet) fa
     let box = [0.0f32; 4]
     let eraser: Option<Span> = .None
     // The elements that are open, by when they started.
-    let open: Vec<u64> = []
+    let open = std.mem.take(mut draft.open)
+    open.clear()
     let count = 0u64
     while m.next(d)? {
         if !m.opens {
@@ -146,8 +160,11 @@ fn Drawing.finish(mut draft: Drawing, d: [u8], name: str, alphabet: Alphabet) fa
         }
         if !m.closes { open.push(count) }
     }
+    draft.markup = move m
+    let ended_early = !open.is_empty()
+    draft.open = move open
     if !draft.is_open { fail Refused { why: "a file that is not an SVG" } }
-    if !open.is_empty() { fail Refused { why: "a file that ends too early" } }
+    if ended_early { fail Refused { why: "a file that ends too early" } }
     let .Some(way) = eraser else { fail Refused { why: "a drawing without the white eraser as its first path" } }
     draft.width = round(box[2].to_f64())
     draft.height = round(box[3].to_f64())
@@ -173,6 +190,17 @@ priv fn Drawing.take_card_pen(mut draft: Drawing, pen: Option<u64>) {
     draft.card_pen = pen
 }
 
+priv fn parse_px_number(text: [u8]) -> f32 fails { Refused } {
+    let end = if text.ends_with("px") { text.len() - 2 } else { text.len() }
+    let out = [0.0f32; 1]
+    read_numbers(text[..end], mut out)?
+    out[0]
+}
+
+priv fn opt_number(m: Markup, d: [u8], name: str) -> Option<f32> fails { Refused } {
+    if m.find(d, name) is .Some(s) { .Some(parse_px_number(d[s.from..s.to])?) } else { .None }
+}
+
 /// Adds a shape.
 priv fn Drawing.trace(mut draft: Drawing, m: Markup, d: [u8], group: u64) fails { Refused } {
     m.only(d, ON_SHAPES)?
@@ -181,7 +209,6 @@ priv fn Drawing.trace(mut draft: Drawing, m: Markup, d: [u8], group: u64) fails 
     let way = draft.body.len()
     m.push_way(d, mut draft.body)
     draft.path.read(draft.body.view_range(way, draft.body.len()))?
-    let length = draft.path.length()
     let stroke = m.get(d, "stroke")
     let fill = m.get(d, "fill")
     if fill.is_empty() { fill = "#000000" }
@@ -190,6 +217,7 @@ priv fn Drawing.trace(mut draft: Drawing, m: Markup, d: [u8], group: u64) fails 
     if !has_stroke && !is_filled { fail Refused { why: "a shape without a color" } }
     if has_stroke && !is_color(stroke) { fail Refused { why: "the color $stroke" } }
     if is_filled && !is_color(fill) { fail Refused { why: "the color $fill" } }
+    let length = if is_filled { 0.0 } else { draft.path.length() }
     draft.body.push_str("\"")
 
     // The card has the same, but for the timing.
@@ -208,7 +236,7 @@ priv fn Drawing.trace(mut draft: Drawing, m: Markup, d: [u8], group: u64) fails 
         draft.body.push_str("\" fill=\"")
         draft.body.push_str(fill)
     }
-    let width: f32 = if !has_stroke { 0.0 } else if m.find(d, "stroke-width").is_some() { m.number(d, "stroke-width")? } else { 1.0 }
+    let width: f32 = if !has_stroke { 0.0 } else { opt_number(m, d, "stroke-width")? ?? 1.0 }
     draft.body.push_str("\" stroke-width=\"")
     push_round(mut draft.body, width.to_f64())
     draft.body.push_str("\"")
@@ -216,7 +244,13 @@ priv fn Drawing.trace(mut draft: Drawing, m: Markup, d: [u8], group: u64) fails 
     for (name, plain) in [("stroke-linecap", "butt"), ("stroke-linejoin", "miter")] {
         let value = m.get(d, name)
         if value.is_empty() { value = plain.clone() }
-        if value != "round" { draft.body.push_str(" $name=\"$value\"") }
+        if value != "round" {
+            draft.body.push_byte(' ')
+            draft.body.push_str(name)
+            draft.body.push_str("=\"")
+            draft.body.push_str(value)
+            draft.body.push_byte('"')
+        }
     }
     draft.card.push_bytes(draft.body.view_range(looks, draft.body.len()))
     draft.card.push_str("/>")
@@ -251,8 +285,8 @@ priv fn Markup.style(m: Markup, d: [u8], around: Run) -> Run fails { Refused } {
     if !fill.is_empty() && !is_color(fill) { fail Refused { why: "the color $fill" } }
     Run {
         text: "", start: Spot { x: 0.0, y: 0.0 }, pen: if fill.is_empty() { around.pen.clone() } else { fill }
-        size: if m.find(d, "font-size").is_some() { m.number(d, "font-size")? } else { around.size }
-        spacing: if m.find(d, "letter-spacing").is_some() { m.number(d, "letter-spacing")? } else { around.spacing }
+        size: opt_number(m, d, "font-size")? ?? around.size
+        spacing: opt_number(m, d, "letter-spacing")? ?? around.spacing
     }
 }
 
@@ -268,9 +302,9 @@ priv fn Drawing.write(mut draft: Drawing, mut m: Markup, d: [u8], group: u64, al
         if m.is(d, "tspan") && m.opens && !inside {
             if !tidy(words).is_empty() { fail Refused { why: "text beside a <tspan>" } }
             m.only(d, " x y fill font-family font-size letter-spacing ")?
-            if m.find(d, "x").is_none() || m.find(d, "y").is_none() { fail Refused { why: "a <tspan> without a place" } }
+            let (.Some(xs), .Some(ys)) = (m.find(d, "x"), m.find(d, "y")) else { fail Refused { why: "a <tspan> without a place" } }
             let run = m.style(d, whole)?
-            run.start = Spot { x: m.number(d, "x")?, y: m.number(d, "y")? }
+            run.start = Spot { x: parse_px_number(d[xs.from..xs.to])?, y: parse_px_number(d[ys.from..ys.to])? }
             runs.push(move run)
             inside = !m.closes
         } else if m.is(d, "tspan") && !m.opens && inside {
@@ -314,6 +348,16 @@ priv fn collapse(mut runs: Vec<Run>) {
     }
 }
 
+priv fn matrix_prefix(m: Matrix) -> str {
+    let out = std.bytes.Bytes.with_capacity(48)
+    out.push_str("transform=\"matrix(")
+    for n in [m.a, m.b, m.c, m.d] {
+        push_round(mut out, n, 4)
+        out.push_byte(' ')
+    }
+    out.into_str_lossy()
+}
+
 priv fn push_matrix(mut out: std.bytes.Bytes, m: Matrix) {
     out.push_str("transform=\"matrix(")
     for n in [m.a, m.b, m.c, m.d] {
@@ -326,6 +370,16 @@ priv fn push_matrix(mut out: std.bytes.Bytes, m: Matrix) {
     out.push_str(")\"")
 }
 
+@inline
+priv fn push_matrix_xy(mut out: std.bytes.Bytes, prefix: str, x: str, y: str) {
+    out.push_str(prefix)
+    out.push_str(x)
+    out.push_byte(' ')
+    out.push_str(y)
+    out.push_str(")\"")
+}
+
+@inline
 priv fn push_place(mut out: std.bytes.Bytes, x: str, y: str) {
     out.push_str("x=\"")
     out.push_str(x)
@@ -356,6 +410,9 @@ priv fn Drawing.set(mut draft: Drawing, matrix: Matrix, runs: [Run], group: u64,
         line.push(run.text)
         alphabet.font.place(run.text, run.size.to_f64(), run.spacing.to_f64(), mut draft.starts)?
         let scale = run.size.to_f64() / FONT_SIZE
+        let run_m = matrix.scaled(scale)
+        let is_flat = (run_m.a - 1.0).abs() < 1.0e-3 && (run_m.d - 1.0).abs() < 1.0e-3 && run_m.b.abs() < 1.0e-3 && run_m.c.abs() < 1.0e-3
+        let prefix = if is_flat { "" } else { matrix_prefix(run_m) }
         let i = 0u64
         let pen = draft.pen_of(run.pen)
         for char in run.text.chars() {
@@ -364,7 +421,8 @@ priv fn Drawing.set(mut draft: Drawing, matrix: Matrix, runs: [Run], group: u64,
             if char == ' ' || char == 0xa0 { continue }
             let .Some(which) = alphabet.find(same_shape(char)) else { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the alphabet does not have" } }
             let glyph = alphabet.glyphs[which]
-            draft.place_letter(which, glyph, matrix.moved(start, first.y.to_f64()).scaled(scale).moved(glyph.x, 10.0 - glyph.height + glyph.y), pen, group)
+            let placed = matrix.moved(start, first.y.to_f64()).scaled(scale).moved(glyph.x, 10.0 - glyph.height + glyph.y)
+            draft.place_letter(which, glyph, placed.e, placed.f, is_flat, prefix, pen, group)
         }
     }
     draft.end_line(height.is_some(), line)
@@ -399,20 +457,31 @@ priv fn Drawing.define(mut draft: Drawing, glyph: Glyph) {
     draft.definitions = move out
 }
 
-priv fn Drawing.place_letter(mut draft: Drawing, which: u64, glyph: Glyph, m: Matrix, pen: u64, group: u64) {
-    if !draft.letters.contains(which) {
+priv fn Drawing.place_letter(mut draft: Drawing, which: u64, glyph: Glyph, e: f64, f: f64, is_flat: bool, prefix: str, pen: u64, group: u64) {
+    let is_new = if which < 128 {
+        let bit = 1u64 << (which & 63)
+        let word = draft.seen_letters[which >> 6]
+        if word & bit == 0 {
+            draft.seen_letters[which >> 6] = word | bit
+            true
+        } else {
+            false
+        }
+    } else {
+        !draft.letters.contains(which)
+    }
+    if is_new {
         draft.letters.push(which)
         draft.define(glyph)
     }
-    let is_flat = (m.a - 1.0).abs() < 1.0e-3 && (m.d - 1.0).abs() < 1.0e-3 && m.b.abs() < 1.0e-3 && m.c.abs() < 1.0e-3
-    let (x, y) = (round(m.e), round(m.f))
+    let (x, y) = (round(e), round(f))
     // One reference draws all strokes of a letter.
     draft.take_card_pen(.Some(pen))
     draft.card.push_str("<use href=\"#l")
     draft.card.push_str(glyph.name)
     draft.card.push_str("\" ")
     // One decimal is enough on the wall.
-    if is_flat { push_place(mut draft.card, shorter(x), shorter(y)) } else { push_matrix(mut draft.card, m) }
+    if is_flat { push_place(mut draft.card, shorter(x), shorter(y)) } else { push_matrix_xy(mut draft.card, prefix, x, y) }
     draft.card.push_str("/>")
     for i in 0..glyph.strokes.len() {
         draft.body.push_str("<use href=\"#")
@@ -423,13 +492,31 @@ priv fn Drawing.place_letter(mut draft: Drawing, which: u64, glyph: Glyph, m: Ma
         draft.body.push_str("\" stroke=\"")
         draft.body.push_str(draft.pens[pen])
         draft.body.push_str("\" ")
-        if is_flat { push_place(mut draft.body, x, y) } else { push_matrix(mut draft.body, m) }
+        if is_flat { push_place(mut draft.body, x, y) } else { push_matrix_xy(mut draft.body, prefix, x, y) }
         draft.items.push(Item { group, pen, kind: .Letter, ms: 10.0 + glyph.strokes[i].length * 0.6, end: draft.body.len() })
     }
 }
 
 /// A printed number with one decimal.
-priv fn shorter(text: str) -> str { if text.contains(".") { round(std.num.parse_f64(text) ?? 0.0, 1) } else { text.clone() } }
+priv fn shorter(text: str) -> str {
+    let dot = std.bytes.find_byte(text, 0, text.len(), '.')
+    if dot >= text.len() || dot + 2 >= text.len() { return text.clone() }
+    let last = text.byte(dot + 2)
+    if last < '5' {
+        let out = text[..dot + 2].clone()
+        if out == "-0.0" { return "0" }
+        if out.ends_with(".0") { return out[..dot].clone() }
+        return out
+    }
+    let tenth = text.byte(dot + 1)
+    if last > '5' && tenth < '9' {
+        let out = std.bytes.Bytes.with_capacity(dot + 2)
+        out.push_str(text[..dot + 1])
+        out.push_byte(tenth + 1)
+        return out.into_str_lossy()
+    }
+    round(std.num.parse_f64(text) ?? 0.0, 1)
+}
 
 priv const DARK: str = "#000000 #010101 #231F20 #FFFFFF"
 
@@ -442,17 +529,18 @@ priv fn Item.pause(item: Item, last: Item) -> f64 {
 /// Puts everything together, now that it is known how long it takes.
 priv fn Drawing.assemble(mut draft: Drawing, eraser: [u8]) {
     let end = 0.0f64
-    draft.pen = "#AD123C"
-    let has_pen = false
     for i in 0..draft.items.len() {
         let item = draft.items[i]
         if i > 0 { end += item.pause(draft.items[i - 1]) }
         end += item.ms
-        if has_pen { continue }
-        let color = std.text.ascii_upper_str(draft.pens[item.pen])
-        if DARK.contains(color) { continue }
-        draft.pen = move color
-        has_pen = true
+    }
+    draft.pen = "#AD123C"
+    for pen in draft.pens {
+        let color = std.text.ascii_upper_str(pen)
+        if !DARK.contains(color) {
+            draft.pen = move color
+            break
+        }
     }
     let squeeze = if end > LONGEST { LONGEST / end } else { 1.0 }
     draft.take_card_pen(.None)
