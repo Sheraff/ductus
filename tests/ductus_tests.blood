@@ -132,6 +132,17 @@ test "strokes of a neighbour are dropped" {
     assert alphabet.glyphs[0].strokes.len() == 1 && alphabet.glyphs[0].strokes[0].pen == "M7,10v18"
 }
 
+test "a letter does not depend on the one before it" {
+    // What is left of a tall shape must not end up in the next letter.
+    let tall = BLOCK.replace("M2,10h10v18h-10z", "M2,-5h30v45h-30z")
+    let desk = Desk.new()
+    let (after, alone) = (Alphabet.new(), Alphabet.new())
+    after.learn(".", tall, mut desk)?
+    after.learn("a", BLOCK, mut desk)?
+    alone.learn("a", BLOCK, mut Desk.new())?
+    assert after.glyphs[1].x == alone.glyphs[0].x && after.glyphs[1].y == alone.glyphs[0].y
+}
+
 /// An ampersand can look nothing like the font's.
 test "letters do not wander off" {
     let alphabet = Alphabet.new()
@@ -175,6 +186,15 @@ test "both searches count the same missing pixels across a word boundary" {
     }
     assert b.misses(b, 0, -1, ~0u64) == 8
     assert b.misses(b, 0, 1, ~0u64) == 8
+}
+
+test "an edge that is almost level is cut in the right place" {
+    let b = Bitmap.new(20)
+    // It takes the whole width to cross the middle of row 840, so half of the 200 pixels are inside.
+    b.fill(read("M0,0.024995L10,0.025005L10,5L0,5z")?, 0.0, mut Desk.new().filler)
+    let count = 0u64
+    for word in b.bits[840 * b.words..841 * b.words] { count += word.popcount() }
+    assert count == 100
 }
 
 test "a drawing gets strokes, a timeline and its text" {
