@@ -212,6 +212,11 @@ test "a drawing gets strokes, a timeline and its text" {
     assert !f.card_text().contains("data-") && !f.card_text().contains("pathLength")
 }
 
+test "spaces do not give a drawing its color" {
+    let words = "<tspan x=\"0\" y=\"0\" fill=\"#ED1C24\"> </tspan><tspan x=\"9\" y=\"0\" fill=\"#000000\">a</tspan>"
+    assert finished("<text font-size=\"30.74\">$words</text>")?.pen == "#AD123C"
+}
+
 test "busy drawings take 8 seconds" {
     let line = "<line fill=\"none\" stroke=\"#000000\" x1=\"0\" y1=\"0\" x2=\"390\" y2=\"0\"/>"
     let svg = finished(std.text.repeat(line, 40))?.text()
