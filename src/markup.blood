@@ -23,6 +23,7 @@ const NOWHERE: Span = Span { from: 0, to: 0 }
 
 fn Markup.new() -> Markup { Markup { at: 0, name: NOWHERE, before: NOWHERE, opens: false, closes: false, names: [], values: [] } }
 
+@inline
 fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
 
 /// Moves to the next tag. Comments, the XML header and the document type are passed over.
@@ -31,7 +32,7 @@ fn Markup.next(mut m: Markup, d: [u8]) -> bool fails { Refused } {
     let from = m.at
     let i = m.at
     loop {
-        while i < d.len() && d[i] != '<' { i += 1 }
+        i = std.bytes.find_byte(d, i, d.len(), '<')
         if i >= d.len() { return false }
         if i + 1 >= d.len() { fail Refused { why: cut_off } }
         if d[i + 1] != '!' && d[i + 1] != '?' { break }
@@ -66,7 +67,7 @@ fn Markup.next(mut m: Markup, d: [u8]) -> bool fails { Refused } {
         m.names.push(Span { from: start, to: i })
         i += 2
         let value = i
-        while i < d.len() && d[i] != '"' { i += 1 }
+        i = std.bytes.find_byte(d, i, d.len(), '"')
         if i >= d.len() { fail Refused { why: cut_off } }
         m.values.push(Span { from: value, to: i })
         i += 1
@@ -75,6 +76,7 @@ fn Markup.next(mut m: Markup, d: [u8]) -> bool fails { Refused } {
     true
 }
 
+@inline
 fn Markup.is(m: Markup, d: [u8], name: str) -> bool { d[m.name.from..m.name.to].eq(name) }
 
 fn Markup.find(m: Markup, d: [u8], name: str) -> Option<Span> {
@@ -86,6 +88,7 @@ fn Markup.find(m: Markup, d: [u8], name: str) -> Option<Span> {
 }
 
 /// The value of an attribute as it is in the file, or nothing.
+@inline
 fn Markup.raw(m: Markup, d: [u8], name: str) -> [u8] {
     if m.find(d, name) is .Some(s) { d[s.from..s.to] } else { d[0..0] }
 }
@@ -93,12 +96,28 @@ fn Markup.raw(m: Markup, d: [u8], name: str) -> [u8] {
 /// The value of an attribute, tidied up, or an empty text.
 fn Markup.get(m: Markup, d: [u8], name: str) -> str { tidy(m.raw(d, name)) }
 
+priv fn has_word(known: [u8], word: [u8]) -> bool {
+    let n = word.len()
+    if n == 0 || known.len() < n + 2 { return false }
+    let i = 1u64
+    let limit = known.len() - 1
+    while i + n <= limit {
+        let at = std.bytes.find(known, i, limit, word)
+        if at >= limit { return false }
+        if known[at - 1] == ' ' && known[at + n] == ' ' { return true }
+        i = at + 1
+    }
+    false
+}
+
 /// Refuses attributes that are not in `known`, a list with a space around every name. Leaving them out would make a
 /// drawing that looks different from the original.
 fn Markup.only(m: Markup, d: [u8], known: str) fails { Refused } {
     for s in m.names {
-        let name = std.text.from_utf8_lossy(d[s.from..s.to])
-        if !known.contains(" $name ") { fail Refused { why: "<${std.text.from_utf8_lossy(d[m.name.from..m.name.to])} $name>" } }
+        let raw = d[s.from..s.to]
+        if !has_word(known, raw) {
+            fail Refused { why: "<${std.text.from_utf8_lossy(d[m.name.from..m.name.to])} ${std.text.from_utf8_lossy(raw)}>" }
+        }
     }
 }
 
@@ -159,11 +178,12 @@ fn Markup.number(m: Markup, d: [u8], name: str) -> f32 fails { Refused } {
 
 /// Text with its entities written out.
 fn decode(d: [u8]) -> str fails { Refused } {
-    let out = ""
     let raw = std.text.from_utf8_lossy(d)
+    let start = std.bytes.find_byte(raw, 0, raw.len(), '&')
+    if start == raw.len() { return raw }
+    let out = ""
     let at = 0u64
-    while std.bytes.find_byte(raw, at, raw.len(), '&') < raw.len() {
-        let start = std.bytes.find_byte(raw, at, raw.len(), '&')
+    while start < raw.len() {
         let end = std.bytes.find_byte(raw, start, raw.len(), ';')
         if end == raw.len() { break }
         out.push(raw[at..start])
@@ -183,6 +203,7 @@ fn decode(d: [u8]) -> str fails { Refused } {
             out.push_char(char)
         } else { fail Refused { why: "&$name;" } }
         at = end + 1
+        start = std.bytes.find_byte(raw, at, raw.len(), '&')
     }
     out.push(raw[at..])
     out
