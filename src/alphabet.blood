@@ -186,9 +186,8 @@ fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
         if top >= bottom { continue }
         let slope = (edge.to.x - edge.from.x) / (edge.to.y - edge.from.y)
         let way = if edge.to.y > edge.from.y { 1 } else { 0 }
-        let base = edge.from.x - 0.5 + (0.5 - edge.from.y) * slope
         for row in top..bottom {
-            let column = std.num.clamp((base + row.to_f32() * slope).ceil(), 0.0, right).to_i32()
+            let column = std.num.clamp((edge.from.x + (row.to_f32() + 0.5 - edge.from.y) * slope - 0.5).ceil(), 0.0, right).to_i32()
             let slot = count[row + 1]
             places[slot.to_u64()] = column * 2 + way
             count[row + 1] = slot + 1
@@ -416,6 +415,7 @@ fn Glyph.align(mut g: Glyph, font: Font, mut desk: Desk) fails { Refused } {
     if desk.small.letter.first >= desk.small.letter.end { return }
     desk.small.font.clear()
     desk.small.font.fill(shape, 0.0, mut desk.filler)
+    desk.moved.clear()
     desk.small.try_all(mut desk.moved, mut g, REACH * SMALL.to_i64())
     desk.large.draw(g, shape, masks, mut desk.filler)
     if desk.large.letter.first >= desk.large.letter.end { return }
