@@ -251,7 +251,7 @@ priv fn Bitmap.or_from(mut b: Bitmap, other: Bitmap) {
 }
 
 /// Puts the same picture into `out`, `by` pixels to the left. Only the words from `first` to `end` are looked at.
-priv fn Bitmap.move_into(b: Bitmap, mut out: Bitmap, by: i64, first: u64, end: u64) {
+fn Bitmap.move_into(b: Bitmap, mut out: Bitmap, by: i64, first: u64, end: u64) {
     out.from = b.from
     out.to = b.to
     // Whole words, and what is left of it, which is never negative.
@@ -272,7 +272,13 @@ priv fn Bitmap.move_into(b: Bitmap, mut out: Bitmap, by: i64, first: u64, end: u
             let shift = 64 - rest
             for row in b.from..b.to {
                 let row_off = row * words
-                for i in 0..width { to[row_off + first + i] = (src[row_off + delta + i] >> rest) | (src[row_off + delta + i + 1] << shift) }
+                // Adjacent words of the result share one source word.
+                let left = src[row_off + delta]
+                for i in 0..width {
+                    let right = src[row_off + delta + i + 1]
+                    to[row_off + first + i] = (left >> rest) | (right << shift)
+                    left = right
+                }
             }
         }
         return
@@ -313,37 +319,17 @@ priv fn count_outside(ones: [u64], words: u64, first: u64, width: u64, from: u64
     let count = start
     let off = from * words + first
     for _ in from..to {
-        for i in 0..width { count += ones[off + i].popcount() }
+        for word in ones[off..off + width] { count += word.popcount() }
         if count >= most { return count }
         off += words
     }
     count
 }
 
-/// How many pixels of `letter` are not in `b`, `by` pixels further down. Stops counting once `count >= most`.
-priv fn Bitmap.misses(b: Bitmap, letter: Bitmap, by: i64, most: u64) -> u64 {
-    let words = b.words
-    let (first, width) = (letter.first, letter.end - letter.first)
-    let (ones, others): ([u64], [u64]) = (letter.bits, b.bits)
-    let overlap_from = std.num.clamp(b.from.to_i64() - by, letter.from.to_i64(), letter.to.to_i64()).to_u64()
-    let overlap_to = std.num.clamp(b.to.to_i64() - by, overlap_from.to_i64(), letter.to.to_i64()).to_u64()
-    let count = count_outside(ones, words, first, width, letter.from, overlap_from, 0, most)
-    if count >= most { return count }
-    count = count_outside(ones, words, first, width, overlap_to, letter.to, count, most)
-    if count >= most { return count }
-    let one_off = overlap_from * words + first
-    let other_off = (overlap_from.to_i64() + by).to_u64() * words + first
-    for _ in overlap_from..overlap_to {
-        for i in 0..width { count += (ones[one_off + i] & ~others[other_off + i]).popcount() }
-        if count >= most { return count }
-        one_off += words
-        other_off += words
-    }
-    count
-}
-
-/// Like `misses`, shifting `b` left by `dx` pixels on the fly instead of copying into a scratch bitmap.
-priv fn Bitmap.misses_shifted(b: Bitmap, letter: Bitmap, dx: i64, dy: i64, most: u64) -> u64 {
+/// Counts pixels of the letter missing from the font, stopping once this position cannot win.
+/// Compare each letter row to the font row `dy` pixels below it, shifted left by `dx`.
+/// The small search already shifted the font, so dx is zero there.
+fn Bitmap.misses(b: Bitmap, letter: Bitmap, dx: i64, dy: i64, most: u64) -> u64 {
     let words = b.words
     let (first, width) = (letter.first, letter.end - letter.first)
     let (ones, others): ([u64], [u64]) = (letter.bits, b.bits)
@@ -360,7 +346,9 @@ priv fn Bitmap.misses_shifted(b: Bitmap, letter: Bitmap, dx: i64, dy: i64, most:
         let other_off = (overlap_from.to_i64() + dy).to_u64() * words + (first.to_i64() + skip).to_u64()
         if rest == 0 {
             for _ in overlap_from..overlap_to {
-                for i in 0..width { count += (ones[one_off + i] & ~others[other_off + i]).popcount() }
+                let one = ones[one_off..one_off + width]
+                let other = others[other_off..other_off + width]
+                for i in 0..width { count += (one[i] & ~other[i]).popcount() }
                 if count >= most { return count }
                 one_off += words
                 other_off += words
@@ -368,9 +356,11 @@ priv fn Bitmap.misses_shifted(b: Bitmap, letter: Bitmap, dx: i64, dy: i64, most:
         } else {
             let shift = 64 - rest
             for _ in overlap_from..overlap_to {
+                let one = ones[one_off..one_off + width]
+                let other = others[other_off..other_off + width + 1]
                 for i in 0..width {
-                    let shifted = (others[other_off + i] >> rest) | (others[other_off + i + 1] << shift)
-                    count += (ones[one_off + i] & ~shifted).popcount()
+                    let shifted = (other[i] >> rest) | (other[i + 1] << shift)
+                    count += (one[i] & ~shifted).popcount()
                 }
                 if count >= most { return count }
                 one_off += words
@@ -438,7 +428,7 @@ priv fn Pair.try_all(p: Pair, mut moved: Bitmap, mut g: Glyph, reach: i64) {
         p.font.move_into(mut moved, x, p.letter.first, p.letter.end)
         for j in 0..=reach * 2 {
             let y = if j % 2 == 0 { j / 2 } else { -(j + 1) / 2 }
-            p.keep_best(moved.misses(p.letter, y, fewest), mut g, x, y, mut fewest)
+            p.keep_best(moved.misses(p.letter, 0, y, fewest), mut g, x, y, mut fewest)
         }
     }
 }
@@ -462,7 +452,7 @@ priv fn Pair.go_down(p: Pair, mut g: Glyph, reach: i64) {
                 let bit = 1u16 << (y - middle_y + reach).to_u16()
                 if visited[ix] & bit != 0 { continue }
                 visited[ix] |= bit
-                p.keep_best(p.font.misses_shifted(p.letter, x, y, fewest), mut g, x, y, mut fewest)
+                p.keep_best(p.font.misses(p.letter, x, y, fewest), mut g, x, y, mut fewest)
             }
         }
         if fewest == before { return }

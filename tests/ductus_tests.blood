@@ -163,6 +163,20 @@ test "shapes are filled like in an SVG" {
     }
 }
 
+test "both searches count the same missing pixels across a word boundary" {
+    let desk = Desk.new()
+    let b = Bitmap.new(4)
+    // Eight pixels wide, four on each side of column 128, and four rows high.
+    b.fill(read("M15,0h2v1h-2z")?, 0.0, mut desk.filler)
+    for (dx, want) in [(0i64, 0u64), (-1, 4), (1, 4), (-64, 32), (64, 32)] {
+        b.move_into(mut desk.moved, dx, b.first, b.end)
+        assert desk.moved.misses(b, 0, 0, ~0u64) == want
+        assert b.misses(b, dx, 0, ~0u64) == want
+    }
+    assert b.misses(b, 0, -1, ~0u64) == 8
+    assert b.misses(b, 0, 1, ~0u64) == 8
+}
+
 test "a drawing gets strokes, a timeline and its text" {
     let f = finished("<g><line fill=\"none\" stroke=\"#000000\" stroke-width=\"7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" x1=\"10\" y1=\"20\" x2=\"110\" y2=\"20\"/><text transform=\"matrix(1 0 0 1 50 60)\" fill=\"#ED1C24\" font-family=\"'PermanentMarker'\" font-size=\"30.74px\">Me &amp; i</text></g>")?
     // 20 * 100 ** 0.6
