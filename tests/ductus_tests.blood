@@ -66,6 +66,14 @@ test "lengths are as long as the line" {
     assert close(length_of("M0,0C100,0,-60,0,40,0")?, 97.6461, 0.0001)
 }
 
+test "a line that turns back twice is measured all the way" {
+    assert close(length_of("M21.96,0C270.02,0,11.95,0,253.1,0")?, 235.5592, 0.001)
+}
+
+test "a length halfway between two decimals is rounded up" {
+    assert round(length_of("M236.9,203.11c6.25,0,12.5,0,18.75,0")?, 1) == "18.8"
+}
+
 test "smooth curves go on in the direction of the last one" {
     assert close(length_of("M0,0c0,50,50,50,50,0s50,-50,50,0")?, length_of("M0,0c0,50,50,50,50,0c0,-50,50,-50,50,0")?, 1.0e-9)
 }
