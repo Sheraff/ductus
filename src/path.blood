@@ -178,14 +178,14 @@ fn Path.push_edges(p: Path, mut edges: Vec<Edge>, scale: f32, x: f32, y: f32) {
     for step in p.steps {
         match step {
             .Move => {
-                edges.push(Edge { from: pen, to: start })
+                if pen.y != start.y { edges.push(Edge { from: pen, to: start }) }
                 pen = p.spots[at].placed(scale, x, y)
                 start = pen
                 at += 1
             },
             .Line => {
                 let end = p.spots[at].placed(scale, x, y)
-                edges.push(Edge { from: pen, to: end })
+                if pen.y != end.y { edges.push(Edge { from: pen, to: end }) }
                 pen = end
                 at += 1
             },
@@ -193,34 +193,40 @@ fn Path.push_edges(p: Path, mut edges: Vec<Edge>, scale: f32, x: f32, y: f32) {
                 let (a, b, end) = (p.spots[at].placed(scale, x, y), p.spots[at + 1].placed(scale, x, y), p.spots[at + 2].placed(scale, x, y))
                 at += 3
                 // Wang's formula: how many equal steps keep the lines within the tolerance.
-                let bend = std.num.max(second_difference(pen, a, b), second_difference(a, b, end))
+                let bend = std.num.max(second_difference_sq(pen, a, b), second_difference_sq(a, b, end)).sqrt()
                 let count = std.num.max((bend * 0.75 / TOLERANCE).sqrt().ceil().to_u64(), 1)
+                let cx = 3.0 * (a.x - pen.x)
+                let bx = 3.0 * (b.x - a.x) - cx
+                let ax = end.x - pen.x - cx - bx
+                let cy = 3.0 * (a.y - pen.y)
+                let by = 3.0 * (b.y - a.y) - cy
+                let ay = end.y - pen.y - cy - by
+                let dt = 1.0 / count.to_f32()
                 let last = pen
                 for i in 1..=count {
-                    let t = i.to_f32() / count.to_f32()
-                    let r = 1.0 - t
-                    let (wa, wb, wc, wd) = (r * r * r, 3.0 * r * r * t, 3.0 * r * t * t, t * t * t)
                     let next = if i == count { end } else {
-                        Spot { x: wa * pen.x + wb * a.x + wc * b.x + wd * end.x, y: wa * pen.y + wb * a.y + wc * b.y + wd * end.y }
+                        let t = i.to_f32() * dt
+                        Spot { x: ((ax * t + bx) * t + cx) * t + pen.x, y: ((ay * t + by) * t + cy) * t + pen.y }
                     }
-                    edges.push(Edge { from: last, to: next })
+                    if last.y != next.y { edges.push(Edge { from: last, to: next }) }
                     last = next
                 }
                 pen = end
             },
             .Close => {
-                edges.push(Edge { from: pen, to: start })
+                if pen.y != start.y { edges.push(Edge { from: pen, to: start }) }
                 pen = start
             },
         }
     }
-    edges.push(Edge { from: pen, to: start })
+    if pen.y != start.y { edges.push(Edge { from: pen, to: start }) }
 }
 
 @inline
 priv fn Spot.placed(s: Spot, scale: f32, x: f32, y: f32) -> Spot { Spot { x: s.x * scale + x, y: s.y * scale + y } }
 
-priv fn second_difference(a: Spot, b: Spot, c: Spot) -> f32 {
+@inline
+priv fn second_difference_sq(a: Spot, b: Spot, c: Spot) -> f32 {
     let (x, y) = (a.x - 2.0 * b.x + c.x, a.y - 2.0 * b.y + c.y)
-    (x * x + y * y).sqrt()
+    x * x + y * y
 }
