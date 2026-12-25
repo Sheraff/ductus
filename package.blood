@@ -1,7 +1,7 @@
 /// Turns Illustrator exports into Whiteboard Comics that draw themselves.
 Package {
     name: "ductus"
-    version: "0.2.0"
+    version: "0.2.1"
     entry: "ductus.main"
     toolchain: "0.0.20"
     // Only to see that it can read the finished drawings, which the site animates with it.

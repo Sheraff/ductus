@@ -20,7 +20,7 @@ All 194 drawings, on a Ryzen 9 9955HX:
 
 | | With Chrome | Ductus |
 |---|---|---|
-| Time | 3.4 s | 0.04 s |
+| Time | 3.4 s | 0.03 s |
 | Peak memory, all processes | 752 MB | 2.3 MB |
 
 ## How it works
@@ -60,7 +60,7 @@ that are not in the alphabet. The first path must be the white eraser.
 ## Install
 
 ```sh
-npm install --save-dev "github:Sheraff/ductus#semver:^0.2.0"
+npm install --save-dev "github:Sheraff/ductus#semver:^0.2.1"
 ```
 
 The program is static, for Linux on x86-64 with AVX2 (2013 or later). [Releases](https://github.com/Sheraff/ductus/releases)
