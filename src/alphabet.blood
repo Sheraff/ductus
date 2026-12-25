@@ -121,16 +121,19 @@ priv fn Bitmap.clear(mut b: Bitmap) {
 }
 
 /// What it takes to compare letters, made once and used for all of them.
-struct Desk { small: Pair, large: Pair, filler: Filler }
+struct Desk { small: Pair, large: Pair, moved: Bitmap, filler: Filler }
 
-struct Filler { edges: Vec<Edge>, counts: Vec<u32>, crossings: Vec<i32> }
+struct Filler { edges: Vec<Edge>, counts: Vec<i32>, crossings: Vec<i32> }
 
-priv struct Pair { font: Bitmap, letter: Bitmap, moved: Bitmap }
+priv struct Pair { font: Bitmap, letter: Bitmap }
 
-priv fn Pair.new(scale: u64) -> Pair { Pair { font: Bitmap.new(scale), letter: Bitmap.new(scale), moved: Bitmap.new(scale) } }
+priv fn Pair.new(scale: u64) -> Pair { Pair { font: Bitmap.new(scale), letter: Bitmap.new(scale) } }
 
 fn Desk.new() -> Desk {
-    Desk { small: Pair.new(SMALL), large: Pair.new(LARGE), filler: Filler { edges: [], counts: [], crossings: [] } }
+    Desk {
+        small: Pair.new(SMALL), large: Pair.new(LARGE), moved: Bitmap.new(SMALL)
+        filler: Filler { edges: [], counts: std.Vec.filled(SIDE * LARGE + 3, 0i32), crossings: [] }
+    }
 }
 
 /// The rows whose middle is between two heights.
@@ -148,18 +151,34 @@ fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
     filler.edges.clear()
     path.push_edges(mut filler.edges, scale, LEFT.to_f32() * scale, (BASELINE.to_f32() + y) * scale)
     let side = b.side
-    filler.counts.clear()
-    for _ in 0..side + 2 { filler.counts.push(0) }
-    let count: [u32] = filler.counts.items.slice_mut(0, side + 2)
+    while filler.counts.len() < side + 3 { filler.counts.push(0) }
+    let count: [i32] = filler.counts.items.slice_mut(0, side + 3)
+    let min_row = side
+    let max_row = 0u64
     for edge in filler.edges {
         let (top, bottom) = rows_between(edge.from.y, edge.to.y, side)
-        for row in top..bottom { count[row + 2] += 1 }
+        if top >= bottom { continue }
+        if top < min_row { min_row = top }
+        if bottom > max_row { max_row = bottom }
+        count[top + 2] += 1
+        count[bottom + 2] -= 1
     }
-    for row in 2..side + 2 { count[row] += count[row - 1] }
-    let total = count[side + 1].to_u64()
-    if total == 0 { return }
-    filler.crossings.clear()
-    for _ in 0..total { filler.crossings.push(0) }
+    if min_row >= max_row { return }
+    let active: i32 = 0
+    let total_i32: i32 = 0
+    count[min_row] = 0
+    count[min_row + 1] = 0
+    for row in min_row..max_row {
+        active += count[row + 2]
+        total_i32 += active
+        count[row + 2] = total_i32
+    }
+    let total = total_i32.to_u64()
+    if total == 0 {
+        std.slice.fill(mut filler.counts.items.slice_mut(min_row, max_row + 3), 0)
+        return
+    }
+    while filler.crossings.len() < total { filler.crossings.push(0) }
     let places: [i32] = filler.crossings.items.slice_mut(0, total)
     let right = side.to_f32()
     for edge in filler.edges {
@@ -168,17 +187,20 @@ fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
         let slope = (edge.to.x - edge.from.x) / (edge.to.y - edge.from.y)
         let way = if edge.to.y > edge.from.y { 1 } else { 0 }
         for row in top..bottom {
-            let x = edge.from.x + (row.to_f32() + 0.5 - edge.from.y) * slope
-            let column = std.num.clamp((x - 0.5).ceil(), 0.0, right).to_i32()
-            places[count[row + 1].to_u64()] = column * 2 + way
-            count[row + 1] += 1
+            let column = std.num.clamp((edge.from.x + (row.to_f32() + 0.5 - edge.from.y) * slope - 0.5).ceil(), 0.0, right).to_i32()
+            let slot = count[row + 1]
+            places[slot.to_u64()] = column * 2 + way
+            count[row + 1] = slot + 1
         }
     }
     // Now `count[row]` is where the crossings of a row start.
-    let bits: [u64] = b.bits.items.slice_mut(0, side * b.words)
-    for row in 0..side {
-        let line = filler.crossings.items.slice_mut(count[row].to_u64(), count[row + 1].to_u64())
-        if line.len() == 0 { continue }
+    let words = b.words
+    let bits: [u64] = b.bits.items.slice_mut(0, side * words)
+    for row in min_row..max_row {
+        let from = count[row].to_u64()
+        let to = count[row + 1].to_u64()
+        if from == to { continue }
+        let line = filler.crossings.items.slice_mut(from, to)
         for i in 1..line.len() {
             let (x, j) = (line[i], i)
             while j > 0 && line[j - 1] > x {
@@ -187,8 +209,9 @@ fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
             }
             line[j] = x
         }
-        b.from = std.num.min(b.from, row)
-        b.to = std.num.max(b.to, row + 1)
+        if row < b.from { b.from = row }
+        if row + 1 > b.to { b.to = row + 1 }
+        let row_off = row * words
         let winding: i32 = 0
         let start = 0u64
         for place in line {
@@ -197,15 +220,32 @@ fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
             winding += if place & 1 == 1 { 1 } else { -1 }
             if winding != 0 || start == column { continue }
             let (first, end) = (start / 64, (column - 1) / 64)
-            b.first = std.num.min(b.first, first)
-            b.end = std.num.max(b.end, end + 1)
+            if first < b.first { b.first = first }
+            if end + 1 > b.end { b.end = end + 1 }
             for word in first..=end {
                 let mask = 0xffff_ffff_ffff_ffffu64
                 if word == first { mask = mask << (start % 64) }
                 if word == end { mask &= 0xffff_ffff_ffff_ffffu64 >> (63 - (column - 1) % 64) }
-                bits[row * b.words + word] |= mask
+                bits[row_off + word] |= mask
             }
         }
+    }
+    std.slice.fill(mut filler.counts.items.slice_mut(min_row, max_row + 3), 0)
+}
+
+/// Adds every set pixel of `other` into `b`.
+priv fn Bitmap.or_from(mut b: Bitmap, other: Bitmap) {
+    if other.from >= other.to || other.first >= other.end { return }
+    if other.from < b.from { b.from = other.from }
+    if other.to > b.to { b.to = other.to }
+    if other.first < b.first { b.first = other.first }
+    if other.end > b.end { b.end = other.end }
+    let words = b.words
+    let dst: [u64] = b.bits.items.slice_mut(0, b.side * words)
+    let src: [u64] = other.bits
+    for row in other.from..other.to {
+        let base = row * words
+        for word in other.first..other.end { dst[base + word] |= src[base + word] }
     }
 }
 
@@ -215,13 +255,34 @@ priv fn Bitmap.move_into(b: Bitmap, mut out: Bitmap, by: i64, first: u64, end: u
     out.to = b.to
     // Whole words, and what is left of it, which is never negative.
     let (skip, rest) = (by >> 6, (by & 63).to_u64())
-    let to: [u64] = out.bits.items.slice_mut(0, b.side * b.words)
+    let words = b.words
+    let to: [u64] = out.bits.items.slice_mut(0, b.side * words)
+    let src: [u64] = b.bits
+    let safe = first.to_i64() + skip >= 0 && (end.to_i64() + skip + (if rest > 0 { 1 } else { 0 })) <= words.to_i64()
+    if safe {
+        let delta = (first.to_i64() + skip).to_u64()
+        let width = end - first
+        if rest == 0 {
+            for row in b.from..b.to {
+                let row_off = row * words
+                for i in 0..width { to[row_off + first + i] = src[row_off + delta + i] }
+            }
+        } else {
+            let shift = 64 - rest
+            for row in b.from..b.to {
+                let row_off = row * words
+                for i in 0..width { to[row_off + first + i] = (src[row_off + delta + i] >> rest) | (src[row_off + delta + i + 1] << shift) }
+            }
+        }
+        return
+    }
     for row in b.from..b.to {
+        let row_off = row * words
         for word in first..end {
             let from = word.to_i64() + skip
             let bits = b.word(row, from) >> rest
             if rest > 0 { bits |= b.word(row, from + 1) << (64 - rest) }
-            to[row * b.words + word] = bits
+            to[row_off + word] = bits
         }
     }
 }
@@ -234,31 +295,100 @@ priv fn Bitmap.word(b: Bitmap, row: u64, word: i64) -> u64 {
 /// Whether anything is further right than the first column of the letter, which a stranger can touch.
 priv fn Bitmap.belongs(b: Bitmap) -> bool {
     let start = LEFT * b.scale + 1
+    let first_word = start / 64
+    if b.end <= first_word { return false }
     for row in b.from..b.to {
-        for word in start / 64..b.words {
-            let bits = b.word(row, word.to_i64())
-            if (if word == start / 64 { bits >> (start % 64) } else { bits }) != 0 { return true }
+        for word in first_word..b.end {
+            let bits = b.bits[row * b.words + word]
+            if (if word == first_word { bits >> (start % 64) } else { bits }) != 0 { return true }
         }
     }
     false
 }
 
-/// How many pixels of `letter` are not in `b`, `by` pixels further down. Stops counting when there are more than `most`.
+/// Counts pixels in `letter` for rows outside `b`'s vertical span, stopping at `most`.
+@inline
+priv fn count_outside(ones: [u64], words: u64, first: u64, width: u64, from: u64, to: u64, start: u64, most: u64) -> u64 {
+    let count = start
+    let off = from * words + first
+    for _ in from..to {
+        for i in 0..width { count += ones[off + i].popcount() }
+        if count >= most { return count }
+        off += words
+    }
+    count
+}
+
+/// How many pixels of `letter` are not in `b`, `by` pixels further down. Stops counting once `count >= most`.
 priv fn Bitmap.misses(b: Bitmap, letter: Bitmap, by: i64, most: u64) -> u64 {
-    let count = 0u64
+    let words = b.words
     let (first, width) = (letter.first, letter.end - letter.first)
     let (ones, others): ([u64], [u64]) = (letter.bits, b.bits)
-    for row in letter.from..letter.to {
-        let one = ones[row * b.words + first..row * b.words + first + width]
-        let down = row.to_i64() + by
-        if down < b.from.to_i64() || down >= b.to.to_i64() {
-            for word in one { count += word.popcount() }
+    let overlap_from = std.num.clamp(b.from.to_i64() - by, letter.from.to_i64(), letter.to.to_i64()).to_u64()
+    let overlap_to = std.num.clamp(b.to.to_i64() - by, overlap_from.to_i64(), letter.to.to_i64()).to_u64()
+    let count = count_outside(ones, words, first, width, letter.from, overlap_from, 0, most)
+    if count >= most { return count }
+    count = count_outside(ones, words, first, width, overlap_to, letter.to, count, most)
+    if count >= most { return count }
+    let one_off = overlap_from * words + first
+    let other_off = (overlap_from.to_i64() + by).to_u64() * words + first
+    for _ in overlap_from..overlap_to {
+        for i in 0..width { count += (ones[one_off + i] & ~others[other_off + i]).popcount() }
+        if count >= most { return count }
+        one_off += words
+        other_off += words
+    }
+    count
+}
+
+/// Like `misses`, shifting `b` left by `dx` pixels on the fly instead of copying into a scratch bitmap.
+priv fn Bitmap.misses_shifted(b: Bitmap, letter: Bitmap, dx: i64, dy: i64, most: u64) -> u64 {
+    let words = b.words
+    let (first, width) = (letter.first, letter.end - letter.first)
+    let (ones, others): ([u64], [u64]) = (letter.bits, b.bits)
+    let overlap_from = std.num.clamp(b.from.to_i64() - dy, letter.from.to_i64(), letter.to.to_i64()).to_u64()
+    let overlap_to = std.num.clamp(b.to.to_i64() - dy, overlap_from.to_i64(), letter.to.to_i64()).to_u64()
+    let count = count_outside(ones, words, first, width, letter.from, overlap_from, 0, most)
+    if count >= most { return count }
+    count = count_outside(ones, words, first, width, overlap_to, letter.to, count, most)
+    if count >= most { return count }
+    let (skip, rest) = (dx >> 6, (dx & 63).to_u64())
+    let safe = first.to_i64() + skip >= 0 && (letter.end.to_i64() + skip + (if rest > 0 { 1 } else { 0 })) <= words.to_i64()
+    if safe {
+        let one_off = overlap_from * words + first
+        let other_off = (overlap_from.to_i64() + dy).to_u64() * words + (first.to_i64() + skip).to_u64()
+        if rest == 0 {
+            for _ in overlap_from..overlap_to {
+                for i in 0..width { count += (ones[one_off + i] & ~others[other_off + i]).popcount() }
+                if count >= most { return count }
+                one_off += words
+                other_off += words
+            }
         } else {
-            let at = down.to_u64() * b.words + first
-            let other = others[at..at + width]
-            for i in 0..width { count += (one[i] & ~other[i]).popcount() }
+            let shift = 64 - rest
+            for _ in overlap_from..overlap_to {
+                for i in 0..width {
+                    let shifted = (others[other_off + i] >> rest) | (others[other_off + i + 1] << shift)
+                    count += (ones[one_off + i] & ~shifted).popcount()
+                }
+                if count >= most { return count }
+                one_off += words
+                other_off += words
+            }
         }
-        if count > most { return count }
+        return count
+    }
+    let one_off = overlap_from * words + first
+    for row in overlap_from..overlap_to {
+        let other_row = (row.to_i64() + dy).to_u64()
+        for i in 0..width {
+            let from = (first + i).to_i64() + skip
+            let shifted = b.word(other_row, from) >> rest
+            if rest > 0 { shifted |= b.word(other_row, from + 1) << (64 - rest) }
+            count += (ones[one_off + i] & ~shifted).popcount()
+        }
+        if count >= most { return count }
+        one_off += words
     }
     count
 }
@@ -268,21 +398,25 @@ priv fn Bitmap.misses(b: Bitmap, letter: Bitmap, by: i64, most: u64) -> u64 {
 fn Glyph.align(mut g: Glyph, font: Font, mut desk: Desk) fails { Refused } {
     let masks: Vec<Path> = []
     let kept: Vec<Stroke> = []
+    desk.small.letter.clear()
     for stroke in g.strokes {
         let mask = Path.new()
         mask.read(stroke.clip)?
-        desk.small.moved.clear()
-        desk.small.moved.fill(mask, (10.0 - g.height).to_f32(), mut desk.filler)
-        if !desk.small.moved.belongs() { continue }
+        desk.moved.clear()
+        desk.moved.fill(mask, (10.0 - g.height).to_f32(), mut desk.filler)
+        if !desk.moved.belongs() { continue }
+        desk.small.letter.or_from(desk.moved)
         masks.push(move mask)
         kept.push(stroke.clone())
     }
     g.strokes = move kept
     let shape = font.outline(g.char, FONT_SIZE)?
-    desk.small.draw(g, shape, masks, mut desk.filler)
     // A letter that is nowhere near the font's stays where it is.
     if desk.small.letter.first >= desk.small.letter.end { return }
-    desk.small.try_all(mut g, REACH * SMALL.to_i64())
+    desk.small.font.clear()
+    desk.small.font.fill(shape, 0.0, mut desk.filler)
+    desk.moved.clear()
+    desk.small.try_all(mut desk.moved, mut g, REACH * SMALL.to_i64())
     desk.large.draw(g, shape, masks, mut desk.filler)
     if desk.large.letter.first >= desk.large.letter.end { return }
     desk.large.go_down(mut g, (LARGE / SMALL).to_i64())
@@ -296,33 +430,39 @@ priv fn Pair.draw(mut p: Pair, g: Glyph, shape: Path, masks: [Path], mut filler:
 }
 
 /// Finds the best of all places that are at most `reach` pixels from the font's own.
-priv fn Pair.try_all(mut p: Pair, mut g: Glyph, reach: i64) {
+priv fn Pair.try_all(p: Pair, mut moved: Bitmap, mut g: Glyph, reach: i64) {
     let fewest = ~0u64
     // From the middle out, as most places can be given up early once there is a good one.
     for i in 0..=reach * 2 {
         let x = if i % 2 == 0 { i / 2 } else { -(i + 1) / 2 }
-        p.font.move_into(mut p.moved, x, p.letter.first, p.letter.end)
+        p.font.move_into(mut moved, x, p.letter.first, p.letter.end)
         for j in 0..=reach * 2 {
             let y = if j % 2 == 0 { j / 2 } else { -(j + 1) / 2 }
-            p.keep_best(mut g, x, y, mut fewest)
+            p.keep_best(moved.misses(p.letter, y, fewest), mut g, x, y, mut fewest)
         }
     }
 }
 
 /// Goes on from the place that the letter has, always to the best of the places around it, until none is better. A letter that
 /// looks different from the font's could go far, so it ends after `reach` pixels.
-priv fn Pair.go_down(mut p: Pair, mut g: Glyph, reach: i64) {
+priv fn Pair.go_down(p: Pair, mut g: Glyph, reach: i64) {
     let fewest = ~0u64
     let scale = p.font.scale.to_f64()
     let (middle_x, middle_y) = ((g.x * scale).round().to_i64(), (g.y * scale).round().to_i64())
+    // `reach` is `LARGE / SMALL` (5), so the 11x11 search window fits in 16x16 bits.
+    let visited = [0u16; 16]
     loop {
         let before = fewest
         let (from_x, from_y) = ((g.x * scale).round().to_i64(), (g.y * scale).round().to_i64())
         for x in [from_x, from_x - 1, from_x + 1] {
             if (x - middle_x).abs() > reach { continue }
-            p.font.move_into(mut p.moved, x, p.letter.first, p.letter.end)
+            let ix = (x - middle_x + reach).to_u64()
             for y in [from_y, from_y - 1, from_y + 1] {
-                if (y - middle_y).abs() <= reach { p.keep_best(mut g, x, y, mut fewest) }
+                if (y - middle_y).abs() > reach { continue }
+                let bit = 1u16 << (y - middle_y + reach).to_u16()
+                if visited[ix] & bit != 0 { continue }
+                visited[ix] |= bit
+                p.keep_best(p.font.misses_shifted(p.letter, x, y, fewest), mut g, x, y, mut fewest)
             }
         }
         if fewest == before { return }
@@ -330,21 +470,24 @@ priv fn Pair.go_down(mut p: Pair, mut g: Glyph, reach: i64) {
 }
 
 @inline
-priv fn Pair.keep_best(p: Pair, mut g: Glyph, x: i64, y: i64, mut fewest: u64) {
-    let misses = p.moved.misses(p.letter, y, fewest)
+priv fn Pair.keep_best(p: Pair, misses: u64, mut g: Glyph, x: i64, y: i64, mut fewest: u64) {
     if misses >= fewest { return }
     fewest = misses
     g.x = x.to_f64() / p.font.scale.to_f64()
     g.y = y.to_f64() / p.font.scale.to_f64()
 }
 
-struct Alphabet { font: Font, glyphs: Vec<Glyph> }
+struct Alphabet { font: Font, glyphs: Vec<Glyph>, ascii: [u16; 128] }
 
-fn Alphabet.new() -> Alphabet { Alphabet { font: Font.open(), glyphs: [] } }
+fn Alphabet.new() -> Alphabet { Alphabet { font: Font.open(), glyphs: [], ascii: [0u16; 128] } }
 
 /// Which letter is written for a character.
 @inline
 fn Alphabet.find(a: Alphabet, char: u32) -> Option<u64> {
+    if char < 128 {
+        let index = a.ascii[char.to_u64()].to_u64()
+        return if index == 0 { .None } else { .Some(index - 1) }
+    }
     for i in 0..a.glyphs.len() { if a.glyphs[i].char == char { return .Some(i) } }
     .None
 }
@@ -354,5 +497,13 @@ fn Alphabet.learn(mut a: Alphabet, char: str, d: [u8], mut desk: Desk) fails { R
     let glyph = Glyph.parse(char, d)?
     glyph.align(a.font, mut desk)?
     if glyph.strokes.is_empty() { fail Refused { why: "the letter \"$char\", which has no strokes" } }
-    if a.find(glyph.char) is .Some(i) { a.glyphs[i] = move glyph } else { a.glyphs.push(move glyph) }
+    let code = glyph.char
+    let index = if a.find(code) is .Some(i) {
+        a.glyphs[i] = move glyph
+        i
+    } else {
+        a.glyphs.push(move glyph)
+        a.glyphs.len() - 1
+    }
+    if code < 128 { a.ascii[code.to_u64()] = (index + 1).to_u16() }
 }
