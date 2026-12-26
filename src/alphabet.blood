@@ -151,7 +151,6 @@ pub fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
     filler.edges.clear()
     path.push_edges(mut filler.edges, scale, LEFT.to_f32() * scale, (BASELINE.to_f32() + y) * scale)
     let side = b.side
-    while filler.counts.len() < side + 3 { filler.counts.push(0) }
     let count: [i32] = filler.counts.items.slice_mut(0, side + 3)
     let min_row = side
     let max_row = 0u64
@@ -178,7 +177,7 @@ pub fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
         std.slice.fill(mut filler.counts.items.slice_mut(min_row, max_row + 3), 0)
         return
     }
-    while filler.crossings.len() < total { filler.crossings.push(0) }
+    if filler.crossings.len() < total { filler.crossings = std.Vec.filled(total, 0i32) }
     let places: [i32] = filler.crossings.items.slice_mut(0, total)
     let right = side.to_f32()
     for edge in filler.edges {

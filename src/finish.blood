@@ -192,6 +192,7 @@ priv fn Drawing.take_card_pen(mut draft: Drawing, pen: Option<u64>) {
     draft.card_pen = pen
 }
 
+/// A single number, which may be in pixels.
 priv fn parse_px_number(text: [u8]) -> f32 fails { Refused } {
     let end = if text.ends_with("px") { text.len() - 2 } else { text.len() }
     let out = [0.0f32; 1]

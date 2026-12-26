@@ -167,15 +167,6 @@ pub fn read_numbers(text: [u8], mut out: [f32]) fails { Refused } {
     if count != out.len() { fail Refused { why: "the numbers in \"${tidy(text)}\"" } }
 }
 
-/// A single number, which may be in pixels.
-pub fn Markup.number(m: Markup, d: [u8], name: str) -> f32 fails { Refused } {
-    let text = m.raw(d, name)
-    let end = if text.ends_with("px") { text.len() - 2 } else { text.len() }
-    let out = [0.0f32; 1]
-    read_numbers(text[..end], mut out)?
-    out[0]
-}
-
 /// Text with its entities written out.
 pub fn decode(d: [u8]) -> str fails { Refused } {
     let raw = std.text.from_utf8_lossy(d)

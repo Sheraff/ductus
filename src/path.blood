@@ -59,8 +59,8 @@ priv fn Reader.number(mut r: Reader, d: [u8]) -> f32 fails { Broken } {
         let c = d[r.at]
         if c >= '0' && c <= '9' {
             has_digit = true
-            // Digits past the 15th make no difference.
-            if digits < 100_000_000_000_000 {
+            // Digits past the 15th make no difference, and neither do decimals.
+            if digits < 100_000_000_000_000 && decimals < 15 {
                 digits = digits * 10 + (c - '0').to_u64()
                 if has_point { decimals += 1 }
             } else if !has_point {
