@@ -38,6 +38,6 @@ writeFileSync(join(import.meta.dirname, '../src/font_data.blood'), `/// Written 
 namespace ductus
 
 /// Permanent Marker by Font Diner, under the Apache License 2.0. A TrueType file without the tables nobody reads here.
-const FONT: [u8; ${font.length}] = b"${bytes}"
+pub const FONT: [u8; ${font.length}] = b"${bytes}"
 `)
 console.log(`${font.length} bytes`)

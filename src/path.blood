@@ -2,34 +2,34 @@
 namespace ductus
 
 @derive(Copy, Eq)
-struct Spot { x: f32, y: f32 }
+pub struct Spot { pub x: f32, pub y: f32 }
 
 @derive(Copy, Eq)
-enum Step { Move, Line, Cubic, Close }
+pub enum Step { Move, Line, Cubic, Close }
 
 /// Absolute path commands. A `Move` and a `Line` have one spot, a `Cubic` three, a `Close` none.
-struct Path { steps: Vec<Step>, spots: Vec<Spot> }
+pub struct Path { pub steps: Vec<Step>, pub spots: Vec<Spot> }
 
-fn Path.new() -> Path { Path { steps: [], spots: [] } }
+pub fn Path.new() -> Path { Path { steps: [], spots: [] } }
 
-fn Path.clear(mut p: Path) {
+pub fn Path.clear(mut p: Path) {
     p.steps.clear()
     p.spots.clear()
 }
 
-fn Path.push(mut p: Path, step: Step, spot: Spot) {
+pub fn Path.push(mut p: Path, step: Step, spot: Spot) {
     p.steps.push(step)
     p.spots.push(spot)
 }
 
-fn Path.push_cubic(mut p: Path, a: Spot, b: Spot, end: Spot) {
+pub fn Path.push_cubic(mut p: Path, a: Spot, b: Spot, end: Spot) {
     p.push(.Cubic, a)
     p.spots.push(b)
     p.spots.push(end)
 }
 
 /// The same curve with one control point.
-fn Path.push_quadratic(mut p: Path, start: Spot, control: Spot, end: Spot) { p.push_cubic(third(start, control), third(end, control), end) }
+pub fn Path.push_quadratic(mut p: Path, start: Spot, control: Spot, end: Spot) { p.push_cubic(third(start, control), third(end, control), end) }
 
 /// From the end of a quadratic curve two thirds of the way to its control point.
 priv fn third(end: Spot, control: Spot) -> Spot { Spot { x: (end.x + 2.0 * control.x) / 3.0, y: (end.y + 2.0 * control.y) / 3.0 } }
@@ -88,7 +88,7 @@ priv fn mirror(pen: Spot, control: Spot) -> Spot { Spot { x: 2.0 * pen.x - contr
 
 /// Reads path data in place of what was there. Coordinates are added up in single precision, as Chrome does it: most lengths
 /// in a drawing are a round number of hundredths, so the last bit decides which way they are rounded.
-fn Path.read(mut p: Path, d: [u8]) fails { Refused } {
+pub fn Path.read(mut p: Path, d: [u8]) fails { Refused } {
     p.clear()
     p.follow(d) catch {
         Broken { at } => { fail Refused { why: "path data at \"${tidy(d[at..std.num.min(at + 20, d.len())])}\"" } },
@@ -165,13 +165,13 @@ priv fn Path.follow(mut p: Path, d: [u8]) fails { Broken } {
 
 /// A straight piece of an outline.
 @derive(Copy)
-struct Edge { from: Spot, to: Spot }
+pub struct Edge { pub from: Spot, pub to: Spot }
 
 /// How far, in pixels, the lines may stray from a curve.
 priv const TOLERANCE: f32 = 0.05
 
 /// Adds the lines around all shapes of a path, `scale` times as large and then moved by `x` and `y`. All of them are closed.
-fn Path.push_edges(p: Path, mut edges: Vec<Edge>, scale: f32, x: f32, y: f32) {
+pub fn Path.push_edges(p: Path, mut edges: Vec<Edge>, scale: f32, x: f32, y: f32) {
     let zero = Spot { x: 0.0, y: 0.0 }
     let (pen, start) = (zero, zero)
     let at = 0u64

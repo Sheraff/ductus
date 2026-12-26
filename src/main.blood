@@ -5,7 +5,7 @@ priv const USAGE: str = """
              turns the Illustrator exports in DRAWINGS/source into the finished drawings in DRAWINGS/ready
     """
 
-struct Stop { text: str, code: u8 }
+pub struct Stop { pub text: str, pub code: u8 }
 
 priv fn read_letters(folder: str) -> Alphabet needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
     let alphabet = Alphabet.new()
@@ -46,7 +46,7 @@ priv fn convert(folder: str, ready: str, name: str, alphabet: Alphabet, mut data
 }
 
 /// Makes everything the site needs. It goes to a new folder, which takes the place of the old one when all is done.
-fn prepare(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, Refused, std.sys.IoError } {
+pub fn prepare(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, Refused, std.sys.IoError } {
     let entries = read_list(std.text.from_utf8_lossy(std.sys.Fs.read(std.path.join(folder, "list.tsv"))?))?
     let ids: Set<str> = Set.new()
     for entry in entries {

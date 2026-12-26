@@ -22,16 +22,16 @@ priv struct Item {
 priv enum Kind { Letter, Line, Area }
 
 /// A finished drawing. One is used for all of them, so that its memory is, too.
-struct Drawing {
-    svg: std.bytes.Bytes
+pub struct Drawing {
+    pub svg: std.bytes.Bytes
     /// The same without masks, timing and text, for a card on the wall. Letters refer to a shared alphabet.
-    card: std.bytes.Bytes
-    width: str
-    height: str
+    pub card: std.bytes.Bytes
+    pub width: str
+    pub height: str
     /// The first color that isn't black.
-    pen: str
+    pub pen: str
     /// Its letters in the order of their first use.
-    letters: Vec<u64>
+    pub letters: Vec<u64>
 
     /// What follows is only known while reading.
     priv id: str
@@ -56,7 +56,7 @@ struct Drawing {
     priv seen_letters: [u64; 2]
 }
 
-fn Drawing.new() -> Drawing {
+pub fn Drawing.new() -> Drawing {
     Drawing {
         svg: std.bytes.Bytes.new(), card: std.bytes.Bytes.new(), width: "", height: "", pen: "", letters: [], id: "", is_open: false
         preserve: false, items: [], pens: [], body: std.bytes.Bytes.new(), definitions: std.bytes.Bytes.new()
@@ -66,7 +66,7 @@ fn Drawing.new() -> Drawing {
 }
 
 /// As JavaScript writes a number that it has rounded.
-fn round(x: f64, digits: u8 = 2) -> str {
+pub fn round(x: f64, digits: u8 = 2) -> str {
     let out = ""
     std.text.push_f64_trimmed(mut out, x, digits)
     if out == "-0" { "0" } else { out }
@@ -74,7 +74,7 @@ fn round(x: f64, digits: u8 = 2) -> str {
 
 priv fn push_round(mut out: std.bytes.Bytes, x: f64, digits: u8 = 2) { out.push_str(round(x, digits)) }
 
-fn base36(n: u64) -> str {
+pub fn base36(n: u64) -> str {
     let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
     let out = ""
     loop (rest: u64 = n, unit: u64 = 1) {
@@ -103,7 +103,7 @@ priv const ON_TEXT: str = " transform fill font-family font-size letter-spacing 
 priv const ON_SVG: str = " version id xmlns xmlns:xlink x y width height viewBox enable-background xml:space style "
 
 /// Reads an export and replaces the drawing by it.
-fn Drawing.finish(mut draft: Drawing, d: [u8], name: str, alphabet: Alphabet) fails { Refused } {
+pub fn Drawing.finish(mut draft: Drawing, d: [u8], name: str, alphabet: Alphabet) fails { Refused } {
     let m = std.mem.replace(mut draft.markup, Markup.new())
     m.at = 0
     m.name = NOWHERE

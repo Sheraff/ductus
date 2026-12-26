@@ -49,7 +49,7 @@ priv fn cubic_length(a: Spot, b: Spot, c: Spot, d: Spot) -> f64 {
     s.length(0.0, 1.0, s.over(0.0, 1.0), 16)
 }
 
-fn Path.length(p: Path) -> f64 {
+pub fn Path.length(p: Path) -> f64 {
     let zero = Spot { x: 0.0, y: 0.0 }
     let (pen, start) = (zero, zero)
     let at = 0u64

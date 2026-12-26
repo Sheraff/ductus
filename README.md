@@ -68,7 +68,7 @@ have it without the package.
 
 ## Build
 
-Needs Blood 0.0.20 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`). The result needs a CPU with AVX2.
+Needs Blood 0.0.23 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`). The result needs a CPU with AVX2.
 
 ```sh
 blood pkg fetch                                     # once, for the tests, but Blood does not build without it
