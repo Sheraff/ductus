@@ -121,7 +121,7 @@ priv fn Path.follow(mut p: Path, d: [u8]) fails { Broken } {
         let kind = std.text.ascii_upper(command)
         if p.steps.is_empty() && kind != 'M' { fail Broken { at: r.at } }
         // After a closed shape, drawing goes on from where it started, as a new one.
-        if kind != 'M' && kind != 'Z' && p.steps[p.steps.len() - 1] == Step.Close { p.push(.Move, start) }
+        if kind != 'M' && kind != 'Z' && p.steps[p.steps.len() - 1] == .Close { p.push(.Move, start) }
         let before = pen
         let next_curve: u8 = 0
         match kind {
