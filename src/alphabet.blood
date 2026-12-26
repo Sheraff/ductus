@@ -3,23 +3,23 @@
 namespace ductus
 
 /// The size the alphabet was drawn at.
-const FONT_SIZE: f64 = 30.74
+pub const FONT_SIZE: f64 = 30.74
 
-struct Stroke { clip: str, pen: str, length: f64 }
+pub struct Stroke { pub clip: str, pub pen: str, pub length: f64 }
 
-struct Glyph {
-    char: u32
+pub struct Glyph {
+    pub char: u32
     /// What it is called in the finished drawings.
-    name: str
-    height: f64
-    strokes: Vec<Stroke>
+    pub name: str
+    pub height: f64
+    pub strokes: Vec<Stroke>
     /// How far the drawn letter sits from the font's.
-    x: f64
-    y: f64
+    pub x: f64
+    pub y: f64
 }
 
 /// The alphabet's own names for characters the font has several shapes of.
-fn same_shape(char: u32) -> u32 {
+pub fn same_shape(char: u32) -> u32 {
     match char {
         0x2018 | 0x2019 => '\'',
         0x201d => '"',
@@ -28,7 +28,7 @@ fn same_shape(char: u32) -> u32 {
 }
 
 /// Adds a line, a polyline or a path as path data.
-fn Markup.push_way(m: Markup, d: [u8], mut out: std.bytes.Bytes) {
+pub fn Markup.push_way(m: Markup, d: [u8], mut out: std.bytes.Bytes) {
     if m.is(d, "line") {
         for (mark, name) in [("M", "x1"), (",", "y1"), ("L", "x2"), (",", "y2")] {
             out.push_str(mark)
@@ -49,7 +49,7 @@ priv fn Markup.way(m: Markup, d: [u8]) -> str {
 }
 
 /// Reads a letter that still needs a place: the shapes in `<defs>` are masks, and what follows each is the stroke behind it.
-fn Glyph.parse(char: str, d: [u8]) -> Glyph fails { Refused } {
+pub fn Glyph.parse(char: str, d: [u8]) -> Glyph fails { Refused } {
     let code: u32 = if char.is_empty() { 0 } else { std.text.decode_char(char, 0).c }
     let glyph = Glyph { char: code, name: base36(code.to_u64()), height: 0.0, strokes: [], x: 0.0, y: 0.0 }
     let m = Markup.new()
@@ -92,21 +92,21 @@ priv const LEFT: u64 = 16
 priv const BASELINE: u64 = 42
 
 /// One bit per pixel whose middle is inside a shape.
-struct Bitmap {
+pub struct Bitmap {
     /// Pixels in a unit.
-    scale: u64
-    side: u64
+    pub scale: u64
+    pub side: u64
     /// Words in a row.
-    words: u64
-    bits: Vec<u64>
+    pub words: u64
+    pub bits: Vec<u64>
     /// The rows and the words of a row that have something on them.
-    from: u64
-    to: u64
-    first: u64
-    end: u64
+    pub from: u64
+    pub to: u64
+    pub first: u64
+    pub end: u64
 }
 
-fn Bitmap.new(scale: u64) -> Bitmap {
+pub fn Bitmap.new(scale: u64) -> Bitmap {
     let side = SIDE * scale
     let words = (side + 63) / 64
     Bitmap { scale, side, words, bits: std.Vec.filled(side * words, 0u64), from: side, to: 0, first: words, end: 0 }
@@ -121,15 +121,15 @@ priv fn Bitmap.clear(mut b: Bitmap) {
 }
 
 /// What it takes to compare letters, made once and used for all of them.
-struct Desk { small: Pair, large: Pair, moved: Bitmap, filler: Filler }
+pub struct Desk { pub small: Pair, pub large: Pair, pub moved: Bitmap, pub filler: Filler }
 
-struct Filler { edges: Vec<Edge>, counts: Vec<i32>, crossings: Vec<i32> }
+pub struct Filler { pub edges: Vec<Edge>, pub counts: Vec<i32>, pub crossings: Vec<i32> }
 
 priv struct Pair { font: Bitmap, letter: Bitmap }
 
 priv fn Pair.new(scale: u64) -> Pair { Pair { font: Bitmap.new(scale), letter: Bitmap.new(scale) } }
 
-fn Desk.new() -> Desk {
+pub fn Desk.new() -> Desk {
     Desk {
         small: Pair.new(SMALL), large: Pair.new(LARGE), moved: Bitmap.new(SMALL)
         filler: Filler { edges: [], counts: std.Vec.filled(SIDE * LARGE + 3, 0i32), crossings: [] }
@@ -146,12 +146,11 @@ priv fn rows_between(a: f32, b: f32, side: u64) -> (u64, u64) {
 
 /// Adds a shape, `y` units further down. Every line of its outline is asked where it crosses the middle of each row, and
 /// what lies between those places is filled a word at a time.
-fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
+pub fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
     let scale = b.scale.to_f32()
     filler.edges.clear()
     path.push_edges(mut filler.edges, scale, LEFT.to_f32() * scale, (BASELINE.to_f32() + y) * scale)
     let side = b.side
-    while filler.counts.len() < side + 3 { filler.counts.push(0) }
     let count: [i32] = filler.counts.items.slice_mut(0, side + 3)
     let min_row = side
     let max_row = 0u64
@@ -178,7 +177,7 @@ fn Bitmap.fill(mut b: Bitmap, path: Path, y: f32, mut filler: Filler) {
         std.slice.fill(mut filler.counts.items.slice_mut(min_row, max_row + 3), 0)
         return
     }
-    while filler.crossings.len() < total { filler.crossings.push(0) }
+    if filler.crossings.len() < total { filler.crossings = std.Vec.filled(total, 0i32) }
     let places: [i32] = filler.crossings.items.slice_mut(0, total)
     let right = side.to_f32()
     for edge in filler.edges {
@@ -250,7 +249,7 @@ priv fn Bitmap.or_from(mut b: Bitmap, other: Bitmap) {
 }
 
 /// Puts the same picture into `out`, `by` pixels to the left. Only the words from `first` to `end` are looked at.
-fn Bitmap.move_into(b: Bitmap, mut out: Bitmap, by: i64, first: u64, end: u64) {
+pub fn Bitmap.move_into(b: Bitmap, mut out: Bitmap, by: i64, first: u64, end: u64) {
     out.from = b.from
     out.to = b.to
     // Whole words, and what is left of it, which is never negative.
@@ -328,7 +327,7 @@ priv fn count_outside(ones: [u64], words: u64, first: u64, width: u64, from: u64
 /// Counts pixels of the letter missing from the font, stopping once this position cannot win.
 /// Compare each letter row to the font row `dy` pixels below it, shifted left by `dx`.
 /// The small search already shifted the font, so dx is zero there.
-fn Bitmap.misses(b: Bitmap, letter: Bitmap, dx: i64, dy: i64, most: u64) -> u64 {
+pub fn Bitmap.misses(b: Bitmap, letter: Bitmap, dx: i64, dy: i64, most: u64) -> u64 {
     let words = b.words
     let (first, width) = (letter.first, letter.end - letter.first)
     let (ones, others): ([u64], [u64]) = (letter.bits, b.bits)
@@ -385,7 +384,7 @@ fn Bitmap.misses(b: Bitmap, letter: Bitmap, dx: i64, dy: i64, most: u64) -> u64 
 
 /// Moves the letter to where it covers most of the font's own. Illustrator exported some letters with a stroke of the one
 /// before them, which ends where they start. Those are dropped.
-fn Glyph.align(mut g: Glyph, font: Font, mut desk: Desk) fails { Refused } {
+pub fn Glyph.align(mut g: Glyph, font: Font, mut desk: Desk) fails { Refused } {
     let masks: Vec<Path> = []
     let kept: Vec<Stroke> = []
     desk.small.letter.clear()
@@ -467,13 +466,13 @@ priv fn Pair.keep_best(p: Pair, misses: u64, mut g: Glyph, x: i64, y: i64, mut f
     g.y = y.to_f64() / p.font.scale.to_f64()
 }
 
-struct Alphabet { font: Font, glyphs: Vec<Glyph>, ascii: [u16; 128] }
+pub struct Alphabet { pub font: Font, pub glyphs: Vec<Glyph>, pub ascii: [u16; 128] }
 
-fn Alphabet.new() -> Alphabet { Alphabet { font: Font.open(), glyphs: [], ascii: [0u16; 128] } }
+pub fn Alphabet.new() -> Alphabet { Alphabet { font: Font.open(), glyphs: [], ascii: [0u16; 128] } }
 
 /// Which letter is written for a character.
 @inline
-fn Alphabet.find(a: Alphabet, char: u32) -> Option<u64> {
+pub fn Alphabet.find(a: Alphabet, char: u32) -> Option<u64> {
     if char < 128 {
         let index = a.ascii[char.to_u64()].to_u64()
         return if index == 0 { .None } else { .Some(index - 1) }
@@ -483,7 +482,7 @@ fn Alphabet.find(a: Alphabet, char: u32) -> Option<u64> {
 }
 
 /// Adds a letter.
-fn Alphabet.learn(mut a: Alphabet, char: str, d: [u8], mut desk: Desk) fails { Refused } {
+pub fn Alphabet.learn(mut a: Alphabet, char: str, d: [u8], mut desk: Desk) fails { Refused } {
     let glyph = Glyph.parse(char, d)?
     glyph.align(a.font, mut desk)?
     if glyph.strokes.is_empty() { fail Refused { why: "the letter \"$char\", which has no strokes" } }

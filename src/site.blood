@@ -1,19 +1,19 @@
 /// Everything the site needs to know about all drawings, as `pnpm drawings` used to write it.
 namespace ductus
 
-struct Entry {
+pub struct Entry {
     /// The equation, which is also the name of the file.
-    name: str
-    release: str
-    tags: Vec<str>
-    text: str
-    author: str
-    source: str
-    featured: bool
+    pub name: str
+    pub release: str
+    pub tags: Vec<str>
+    pub text: str
+    pub author: str
+    pub source: str
+    pub featured: bool
 }
 
 /// Reads list.tsv, newest first.
-fn read_list(tsv: str) -> Vec<Entry> fails { Refused } {
+pub fn read_list(tsv: str) -> Vec<Entry> fails { Refused } {
     let lines = std.text.trim_end(tsv).split("\n")
     let columns = lines[0].split("\t")
     let entries: Vec<Entry> = []
@@ -52,18 +52,18 @@ priv fn is_date(text: str) -> bool {
 }
 
 /// What the site knows about all drawings: index.json, and page.json for the server to put inside the page.
-struct Site {
-    index: std.bytes.Bytes
+pub struct Site {
+    pub index: std.bytes.Bytes
     /// Every drawing without its masks, timing and text.
-    cards: std.bytes.Bytes
+    pub cards: std.bytes.Bytes
     /// The drawings that can greet a visitor: the latest one, and the latest of each tag. The page has their complete files.
-    greetings: Vec<str>
+    pub greetings: Vec<str>
     priv greeted: Set<str>
     /// All letters in the order of their first use.
-    letters: Vec<u64>
+    pub letters: Vec<u64>
 }
 
-fn Site.new() -> Site {
+pub fn Site.new() -> Site {
     Site { index: std.bytes.Bytes.new(), cards: std.bytes.Bytes.new(), greetings: [], greeted: Set.new(), letters: [] }
 }
 
@@ -74,7 +74,7 @@ priv fn push_field(mut out: std.bytes.Bytes, name: str, text: str) {
     std.json.push_str(mut out, text)
 }
 
-fn push_facts(mut out: std.bytes.Bytes, d: Drawing) {
+pub fn push_facts(mut out: std.bytes.Bytes, d: Drawing) {
     out.push_str("\"width\":")
     out.push_str(d.width)
     out.push_str(",\"height\":")
@@ -83,7 +83,7 @@ fn push_facts(mut out: std.bytes.Bytes, d: Drawing) {
 }
 
 /// Adds the next drawing. The one about the site comes last, and is not on the list.
-fn Site.add_card(mut s: Site, name: str, d: Drawing) {
+pub fn Site.add_card(mut s: Site, name: str, d: Drawing) {
     for letter in d.letters { if !s.letters.contains(letter) { s.letters.push(letter) } }
     s.cards.push_str(if s.cards.is_empty() { "\t\t" } else { ",\n\t\t" })
     std.json.push_str(mut s.cards, name)
@@ -91,7 +91,7 @@ fn Site.add_card(mut s: Site, name: str, d: Drawing) {
     std.json.push_str_bytes(mut s.cards, d.card)
 }
 
-fn Site.add(mut s: Site, e: Entry, d: Drawing) {
+pub fn Site.add(mut s: Site, e: Entry, d: Drawing) {
     s.index.push_str(if s.index.is_empty() { "{\"name\":" } else { ",\n{\"name\":" })
     std.json.push_str(mut s.index, e.name)
     push_field(mut s.index, "release", e.release)
@@ -119,7 +119,7 @@ fn Site.add(mut s: Site, e: Entry, d: Drawing) {
 }
 
 /// Adds a finished drawing to the page. The same one can be on the board too, and names must be unique in a page.
-fn push_greeting(mut out: std.bytes.Bytes, name: str, svg: [u8]) {
+pub fn push_greeting(mut out: std.bytes.Bytes, name: str, svg: [u8]) {
     out.push_str("\t\t")
     std.json.push_str(mut out, name)
     out.push_str(": ")
@@ -139,7 +139,7 @@ fn push_greeting(mut out: std.bytes.Bytes, name: str, svg: [u8]) {
 }
 
 /// The shapes of all letters that are used, which the cards share.
-fn Site.push_alphabet(s: Site, mut out: std.bytes.Bytes, alphabet: Alphabet) {
+pub fn Site.push_alphabet(s: Site, mut out: std.bytes.Bytes, alphabet: Alphabet) {
     let shapes = std.bytes.Bytes.new()
     for letter in s.letters {
         let glyph = alphabet.glyphs[letter]

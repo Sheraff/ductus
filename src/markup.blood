@@ -5,29 +5,29 @@ namespace ductus
 pub struct Refused { pub why: str }
 
 @derive(Copy)
-struct Span { from: u64, to: u64 }
+pub struct Span { pub from: u64, pub to: u64 }
 
 /// The tag at hand, and where the reader is.
-struct Markup {
-    at: u64
-    name: Span
+pub struct Markup {
+    pub at: u64
+    pub name: Span
     /// Where the text between the last tag and this one starts and ends.
-    before: Span
-    opens: bool
-    closes: bool
-    names: Vec<Span>
-    values: Vec<Span>
+    pub before: Span
+    pub opens: bool
+    pub closes: bool
+    pub names: Vec<Span>
+    pub values: Vec<Span>
 }
 
-const NOWHERE: Span = Span { from: 0, to: 0 }
+pub const NOWHERE: Span = Span { from: 0, to: 0 }
 
-fn Markup.new() -> Markup { Markup { at: 0, name: NOWHERE, before: NOWHERE, opens: false, closes: false, names: [], values: [] } }
+pub fn Markup.new() -> Markup { Markup { at: 0, name: NOWHERE, before: NOWHERE, opens: false, closes: false, names: [], values: [] } }
 
 @inline
-fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+pub fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
 
 /// Moves to the next tag. Comments, the XML header and the document type are passed over.
-fn Markup.next(mut m: Markup, d: [u8]) -> bool fails { Refused } {
+pub fn Markup.next(mut m: Markup, d: [u8]) -> bool fails { Refused } {
     let cut_off = "the file ends inside a tag"
     let from = m.at
     let i = m.at
@@ -77,9 +77,9 @@ fn Markup.next(mut m: Markup, d: [u8]) -> bool fails { Refused } {
 }
 
 @inline
-fn Markup.is(m: Markup, d: [u8], name: str) -> bool { d[m.name.from..m.name.to].eq(name) }
+pub fn Markup.is(m: Markup, d: [u8], name: str) -> bool { d[m.name.from..m.name.to].eq(name) }
 
-fn Markup.find(m: Markup, d: [u8], name: str) -> Option<Span> {
+pub fn Markup.find(m: Markup, d: [u8], name: str) -> Option<Span> {
     for i in 0..m.names.len() {
         let s = m.names[i]
         if d[s.from..s.to].eq(name) { return .Some(m.values[i]) }
@@ -89,12 +89,12 @@ fn Markup.find(m: Markup, d: [u8], name: str) -> Option<Span> {
 
 /// The value of an attribute as it is in the file, or nothing.
 @inline
-fn Markup.raw(m: Markup, d: [u8], name: str) -> [u8] {
+pub fn Markup.raw(m: Markup, d: [u8], name: str) -> [u8] {
     if m.find(d, name) is .Some(s) { d[s.from..s.to] } else { d[0..0] }
 }
 
 /// The value of an attribute, tidied up, or an empty text.
-fn Markup.get(m: Markup, d: [u8], name: str) -> str { tidy(m.raw(d, name)) }
+pub fn Markup.get(m: Markup, d: [u8], name: str) -> str { tidy(m.raw(d, name)) }
 
 priv fn has_word(known: [u8], word: [u8]) -> bool {
     let n = word.len()
@@ -112,7 +112,7 @@ priv fn has_word(known: [u8], word: [u8]) -> bool {
 
 /// Refuses attributes that are not in `known`, a list with a space around every name. Leaving them out would make a
 /// drawing that looks different from the original.
-fn Markup.only(m: Markup, d: [u8], known: str) fails { Refused } {
+pub fn Markup.only(m: Markup, d: [u8], known: str) fails { Refused } {
     for s in m.names {
         let raw = d[s.from..s.to]
         if !has_word(known, raw) {
@@ -122,7 +122,7 @@ fn Markup.only(m: Markup, d: [u8], known: str) fails { Refused } {
 }
 
 /// Adds text without space at its ends, and with a single one wherever there is any.
-fn push_tidy(mut out: std.bytes.Bytes, d: [u8]) {
+pub fn push_tidy(mut out: std.bytes.Bytes, d: [u8]) {
     let i = 0u64
     let is_first = true
     while i < d.len() {
@@ -137,7 +137,7 @@ fn push_tidy(mut out: std.bytes.Bytes, d: [u8]) {
 }
 
 /// The same as a text of its own.
-fn tidy(d: [u8]) -> str {
+pub fn tidy(d: [u8]) -> str {
     let (from, to) = (0u64, d.len())
     while from < to && is_space(d[from]) { from += 1 }
     while from < to && is_space(d[to - 1]) { to -= 1 }
@@ -151,7 +151,7 @@ fn tidy(d: [u8]) -> str {
 }
 
 /// Exactly `out.len()` numbers, as precise as Chrome keeps them.
-fn read_numbers(text: [u8], mut out: [f32]) fails { Refused } {
+pub fn read_numbers(text: [u8], mut out: [f32]) fails { Refused } {
     let i = 0u64
     let count = 0u64
     loop {
@@ -167,17 +167,8 @@ fn read_numbers(text: [u8], mut out: [f32]) fails { Refused } {
     if count != out.len() { fail Refused { why: "the numbers in \"${tidy(text)}\"" } }
 }
 
-/// A single number, which may be in pixels.
-fn Markup.number(m: Markup, d: [u8], name: str) -> f32 fails { Refused } {
-    let text = m.raw(d, name)
-    let end = if text.ends_with("px") { text.len() - 2 } else { text.len() }
-    let out = [0.0f32; 1]
-    read_numbers(text[..end], mut out)?
-    out[0]
-}
-
 /// Text with its entities written out.
-fn decode(d: [u8]) -> str fails { Refused } {
+pub fn decode(d: [u8]) -> str fails { Refused } {
     let raw = std.text.from_utf8_lossy(d)
     let start = std.bytes.find_byte(raw, 0, raw.len(), '&')
     if start == raw.len() { return raw }
@@ -210,7 +201,7 @@ fn decode(d: [u8]) -> str fails { Refused } {
 }
 
 /// The other way around, for text between tags.
-fn push_escaped(mut out: std.bytes.Bytes, text: str) {
+pub fn push_escaped(mut out: std.bytes.Bytes, text: str) {
     for char in text.chars() {
         if char == '&' { out.push_str("&amp;") }
         else if char == '<' { out.push_str("&lt;") }

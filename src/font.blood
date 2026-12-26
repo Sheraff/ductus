@@ -3,23 +3,23 @@
 namespace ductus
 
 /// The font is part of the program, so nothing here checks it for damage.
-struct Font {
+pub struct Font {
     /// Font units in the size of a letter.
-    units: i64
+    pub units: i64
     /// The ranges of characters.
-    ranges: u64
+    pub ranges: u64
     /// The pairs that move together, in order, and how many there are.
-    pairs: u64
-    pair_count: u64
-    outlines: u64
-    offsets: u64
-    long_offsets: bool
-    widths: u64
-    width_count: u64
+    pub pairs: u64
+    pub pair_count: u64
+    pub outlines: u64
+    pub offsets: u64
+    pub long_offsets: bool
+    pub widths: u64
+    pub width_count: u64
     /// Direct lookup for ASCII characters (0 means absent).
-    ascii: [u16; 128]
+    pub ascii: [u16; 128]
     /// Start index in `pairs` for each left glyph id, plus `pair_count` at the end.
-    kern_starts: Vec<u16>
+    pub kern_starts: Vec<u16>
 }
 
 @inline
@@ -37,7 +37,7 @@ priv fn table(name: str) -> u64 {
     0
 }
 
-fn Font.open() -> Font {
+pub fn Font.open() -> Font {
     let (head, cmap) = (table("head"), table("cmap"))
     let ranges = cmap
     for i in 0..u16_at(cmap + 2) {
@@ -126,7 +126,7 @@ priv fn Font.width(font: Font, glyph: u64) -> i64 { u16_at(font.widths + std.num
 
 /// Where each character starts, in units of the drawing. Illustrator sets text the same way: widths and kerning as they are
 /// in the font, without rounding them to the pixels of a screen.
-fn Font.place(font: Font, text: str, size: f64, spacing: f64, mut starts: Vec<f64>) fails { Refused } {
+pub fn Font.place(font: Font, text: str, size: f64, spacing: f64, mut starts: Vec<f64>) fails { Refused } {
     starts.clear()
     if text.is_empty() { return }
     if size <= 0.0 { fail Refused { why: "text without a size" } }
@@ -142,7 +142,7 @@ fn Font.place(font: Font, text: str, size: f64, spacing: f64, mut starts: Vec<f6
 }
 
 /// The shape of a character, with `size` pixels to the font's units and the origin at the start of its line.
-fn Font.outline(font: Font, char: u32, size: f64) -> Path fails { Refused } {
+pub fn Font.outline(font: Font, char: u32, size: f64) -> Path fails { Refused } {
     let path = Path.new()
     let glyph = font.glyph(char)?
     let from = if font.long_offsets { u32_at(font.offsets + glyph * 4) } else { u16_at(font.offsets + glyph * 2) * 2 }

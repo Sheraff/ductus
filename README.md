@@ -10,7 +10,7 @@ ductus DRAWINGS
 
 It reads `source`, `alphabet` and `list.tsv` in that folder, and writes `ready`: a finished SVG of each drawing, and
 `index.json` and `page.json` for the site. Everything goes to `ready.new` first, which takes the place of
-`ready` when all drawings are finished.
+`ready` in a single step when all drawings are finished.
 
 The *ductus* of a letter is the order and direction of the strokes it is written with.
 
@@ -60,7 +60,7 @@ that are not in the alphabet. The first path must be the white eraser.
 ## Install
 
 ```sh
-npm install --save-dev "github:Sheraff/ductus#semver:^0.2.1"
+npm install --save-dev "github:Sheraff/ductus#semver:^0.2.2"
 ```
 
 The program is static, for Linux on x86-64 with AVX2 (2013 or later). [Releases](https://github.com/Sheraff/ductus/releases)
@@ -68,23 +68,25 @@ have it without the package.
 
 ## Build
 
-Needs Blood 0.0.20 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`). The result needs a CPU with AVX2.
+Needs Blood 0.0.23 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`), with its LLD for `--lto`. The result needs a CPU
+with AVX2.
 
 ```sh
-blood pkg fetch                                     # once, for the tests, but Blood does not build without it
-blood build -o ductus                               # needs glibc
-blood build --target x86_64-linux-musl -o ductus    # static, for any Linux; needs musl-dev
-node tools/font.ts                                  # only after a change to the font
+blood pkg fetch                                                # once, for the tests, but Blood does not build without it
+blood build -o ductus                                          # needs glibc
+blood build --target x86_64-linux-musl --lto full -o ductus    # static, for any Linux, as it is released; needs musl-dev
+node tools/font.ts                                             # only after a change to the font
 ```
 
 ## Tests
 
 ```sh
-blood test            # lengths, layout, letters, files, what is refused, and whether Bloodink can animate the result
-node tests/site.ts    # all drawings, compared with the ones in whiteboard-comics
+blood test                           # lengths, layout, letters, files, what is refused, and whether Bloodink can animate the result
+blood test -k "any path" --fuzz 60s  # looks for path data that is neither read nor refused; "any list" does the same for list.tsv
+node tests/site.ts                   # all drawings, compared with the ones in whiteboard-comics
 ```
 
-The second needs `ductus` to be built and whiteboard-comics to be next to this folder, or as its argument.
+The last needs `ductus` to be built and whiteboard-comics to be next to this folder, or as its argument.
 
 ## License
 
