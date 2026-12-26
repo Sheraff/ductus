@@ -259,7 +259,7 @@ priv fn Drawing.trace(mut draft: Drawing, m: Markup, d: [u8], group: u64) fails 
     draft.card.push_str("/>")
     let pen = draft.pen_of(if has_stroke { stroke } else { fill })
     draft.items.push(Item {
-        group, pen, kind: if is_filled { Kind.Area } else { Kind.Line }, end: draft.body.len()
+        group, pen, kind: if is_filled { .Area } else { .Line }, end: draft.body.len()
         ms: if is_filled { 200.0 } else { 20.0 * std.f64.pow(length, 0.6) }
     })
 }
@@ -387,7 +387,7 @@ priv fn Drawing.set(mut draft: Drawing, matrix: Matrix, runs: [Run], group: u64,
     for run in runs {
         if run.text.is_empty() { continue }
         let first = run.start
-        if height != Option.Some(first.y) {
+        if height != .Some(first.y) {
             draft.end_line(height.is_some(), line)
             line = ""
             draft.texts.push_str("<tspan ")
@@ -523,7 +523,7 @@ priv const DARK: str = "#000000 #010101 #231F20 #FFFFFF"
 /// How long to pause before an item: to change pens, to move to another part of the drawing, or to lift the hand.
 @inline
 priv fn Item.pause(item: Item, last: Item) -> f64 {
-    if last.pen != item.pen { 260.0 } else if last.group != item.group { 200.0 } else if item.kind == Kind.Letter { 0.0 } else { 90.0 }
+    if last.pen != item.pen { 260.0 } else if last.group != item.group { 200.0 } else if item.kind == .Letter { 0.0 } else { 90.0 }
 }
 
 /// Puts everything together, now that it is known how long it takes.
@@ -559,7 +559,7 @@ priv fn Drawing.assemble(mut draft: Drawing, eraser: [u8]) {
         svg.push_u64((now * squeeze + 0.5).floor().to_u64())
         svg.push_byte(' ')
         svg.push_u64(std.num.max((item.ms * squeeze + 0.5).floor().to_u64(), 1))
-        svg.push_str(if item.kind == Kind.Area { "\" data-fill=\"\"/>\n" } else { "\"/>\n" })
+        svg.push_str(if item.kind == .Area { "\" data-fill=\"\"/>\n" } else { "\"/>\n" })
         now += item.ms
         from = item.end
     }

@@ -3,7 +3,7 @@ Package {
     name: "ductus"
     version: "0.2.2"
     entry: "ductus.main"
-    toolchain: "0.0.23"
+    toolchain: "0.0.24"
     // It has no business with the network or other programs.
     caps: [.Env, .Fs, .Stdio]
     test_caps: [.Clock]
