@@ -60,7 +60,7 @@ that are not in the alphabet. The first path must be the white eraser.
 ## Install
 
 ```sh
-npm install --save-dev "github:Sheraff/ductus#semver:^0.2.3"
+npm install --save-dev "github:Sheraff/ductus#semver:^0.2.4"
 ```
 
 The program is static, for Linux on x86-64 with AVX2 (2013 or later). [Releases](https://github.com/Sheraff/ductus/releases)
@@ -68,7 +68,7 @@ have it without the package.
 
 ## Build
 
-Needs Blood 0.0.24 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`), with its LLD for `--lto`. The result needs a CPU
+Needs Blood 0.0.25 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`), with its LLD for `--lto`. The result needs a CPU
 with AVX2.
 
 ```sh
