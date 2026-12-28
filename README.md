@@ -68,7 +68,7 @@ have it without the package.
 
 ## Build
 
-Needs Blood 0.0.24 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`), with its LLD for `--lto`. The result needs a CPU
+Needs Blood 0.0.25 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`), with its LLD for `--lto`. The result needs a CPU
 with AVX2.
 
 ```sh
