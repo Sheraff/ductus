@@ -110,9 +110,7 @@ test "any path data is read or refused" (_seed: u64, mut t: std.Tape) {
     }
 }
 
-/// This one brings its own tape: the interpreter that shrinks a failure has too little memory for the font.
-test "any drawing is finished or refused" (seed: u64) {
-    let t = std.tape.fresh(seed)
+test "any drawing is finished or refused" (_seed: u64, mut t: std.Tape) {
     let alphabet = letters()?
     let drawing = Drawing.new()
     let finished = 0u64
