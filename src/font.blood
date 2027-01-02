@@ -1,128 +1,24 @@
-/// What this program needs from a TrueType font: how wide characters are, how pairs of them move together, and what
-/// they look like.
+/// What this program needs from its font: how wide characters are, how pairs of them move together, and what they look
+/// like.
 namespace ductus
 
-/// The font is part of the program, so nothing here checks it for damage.
-pub struct Font {
-    /// Font units in the size of a letter.
-    pub units: i64
-    /// The ranges of characters.
-    pub ranges: u64
-    /// The pairs that move together, in order, and how many there are.
-    pub pairs: u64
-    pub pair_count: u64
-    pub outlines: u64
-    pub offsets: u64
-    pub long_offsets: bool
-    pub widths: u64
-    pub width_count: u64
-    /// Direct lookup for ASCII characters (0 means absent).
-    pub ascii: [u16; 128]
-    /// Start index in `pairs` for each left glyph id, plus `pair_count` at the end.
-    pub kern_starts: Vec<u16>
+/// The font is part of the program.
+pub struct Font { priv store: text.font.Store, priv id: text.font.FaceId }
+
+pub fn Font.open() -> Font fails { Refused } {
+    let store = text.font.Store.new()
+    let id = store.insert(FONT.to_vec()) catch { e => { fail Refused { why: "the font, as ${e.message()}" } } }
+    Font { store, id }
 }
 
-@inline
-priv fn u16_at(at: u64) -> u64 { std.bytes.load_u16_be(FONT, at).to_u64() }
-@inline
-priv fn i16_at(at: u64) -> i64 { std.bytes.load_i16_be(FONT, at).to_i64() }
-@inline
-priv fn u32_at(at: u64) -> u64 { std.bytes.load_u32_be(FONT, at).to_u64() }
-
-priv fn table(name: str) -> u64 {
-    for i in 0..u16_at(4) {
-        let at = 12 + i * 16
-        if FONT[at..at + 4].eq(name) { return u32_at(at + 8) }
-    }
-    0
-}
-
-pub fn Font.open() -> Font {
-    let (head, cmap) = (table("head"), table("cmap"))
-    let ranges = cmap
-    for i in 0..u16_at(cmap + 2) {
-        let at = cmap + u32_at(cmap + 8 + i * 8)
-        if u16_at(at) == 4 { ranges = at }
-    }
-    // One table of pairs is all that this font has.
-    let pairs = table("kern") + 4
-    let pair_count = u16_at(pairs + 6)
-    let width_count = u16_at(table("hhea") + 34)
-    let kern_starts = std.Vec.filled(width_count + 1, 0u16)
-    let g = 0u64
-    for i in 0..pair_count {
-        let left = u16_at(pairs + 14 + i * 6)
-        while g < left && g < width_count {
-            g += 1
-            kern_starts[g] = i.to_u16()
-        }
-    }
-    while g < width_count {
-        g += 1
-        kern_starts[g] = pair_count.to_u16()
-    }
-    let font = Font {
-        units: u16_at(head + 18).to_i64(), ranges, pairs: pairs + 14, pair_count, outlines: table("glyf")
-        offsets: table("loca"), long_offsets: u16_at(head + 50) == 1, widths: table("hmtx"), width_count
-        ascii: [0u16; 128], kern_starts
-    }
-    for c in 0u32..128 {
-        if font.cmap_glyph(c) is .Some(glyph) { font.ascii[c.to_u64()] = glyph.to_u16() }
-    }
-    font
-}
-
-/// Which glyph stands for a character in the cmap table. Every range has a shift or a list of glyphs.
-priv fn Font.cmap_glyph(font: Font, char: u32) -> Option<u64> {
-    let size = u16_at(font.ranges + 6)
-    let (ends, starts) = (font.ranges + 14, font.ranges + 16 + size)
-    let (shifts, lists) = (starts + size, starts + size * 2)
-    for i in 0..size / 2 {
-        if u16_at(ends + i * 2) < char.to_u64() { continue }
-        let start = u16_at(starts + i * 2)
-        if start > char.to_u64() || char == 0xffff { break }
-        let glyph = char.to_u64()
-        let list = lists + i * 2
-        if u16_at(list) != 0 { glyph = u16_at(list + u16_at(list) + (glyph - start) * 2) }
-        if u16_at(list) == 0 || glyph != 0 { glyph = (glyph + u16_at(shifts + i * 2)) % 0x10000 }
-        if glyph == 0 { break }
-        return .Some(glyph)
-    }
-    .None
+priv fn Font.face(font: Font) -> text.font.Face from { font } fails { Refused } {
+    font.store.face(font.id) ?? { fail Refused { why: "a font that is not there" } }
 }
 
 /// Which glyph stands for a character.
-@inline
-priv fn Font.glyph(font: Font, char: u32) -> u64 fails { Refused } {
-    if char < 128 {
-        let g = font.ascii[char.to_u64()].to_u64()
-        if g != 0 { return g }
-    } else if font.cmap_glyph(char) is .Some(g) {
-        return g
-    }
-    fail Refused { why: "\"${std.text.from_scalar(char)}\", which the font does not have" }
+priv fn glyph_of(face: text.font.Face, char: u32) -> text.font.GlyphId fails { Refused } {
+    face.glyph_id(char) ?? { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the font does not have" } }
 }
-
-/// How far a pair moves together, in font units.
-priv fn Font.kerning(font: Font, left: u64, right: u64) -> i64 {
-    let pair = left << 16 | right
-    let (low, high) = if left < font.width_count {
-        (font.kern_starts[left].to_u64(), font.kern_starts[left + 1].to_u64())
-    } else {
-        (0u64, font.pair_count)
-    }
-    while low < high {
-        let middle = (low + high) / 2
-        let at = font.pairs + middle * 6
-        let here = u32_at(at)
-        if here == pair { return i16_at(at + 4) }
-        if here < pair { low = middle + 1 } else { high = middle }
-    }
-    0
-}
-
-@inline
-priv fn Font.width(font: Font, glyph: u64) -> i64 { u16_at(font.widths + std.num.min(glyph, font.width_count - 1) * 4).to_i64() }
 
 /// Where each character starts, in units of the drawing. Illustrator sets text the same way: widths and kerning as they are
 /// in the font, without rounding them to the pixels of a screen.
@@ -130,12 +26,16 @@ pub fn Font.place(font: Font, text: str, size: f64, spacing: f64, mut starts: Ve
     starts.clear()
     if text.is_empty() { return }
     if size <= 0.0 { fail Refused { why: "text without a size" } }
-    let scale = size / font.units.to_f64()
+    let face = font.face()?
+    let scale = size / face.metrics().units_per_em.to_f64()
     let pen = 0.0f64
-    let left: Option<u64> = .None
+    let left: Option<text.font.GlyphId> = .None
     for char in text.chars() {
-        let glyph = font.glyph(char)?
-        if left is .Some(before) { pen += (font.width(before) + font.kerning(before, glyph)).to_f64() * scale + spacing }
+        let glyph = glyph_of(face, char)?
+        if left is .Some(before) {
+            let width = face.advance_width(before).to_i64() + face.kern_advance(before, glyph).to_i64()
+            pen += width.to_f64() * scale + spacing
+        }
         starts.push(pen)
         left = .Some(glyph)
     }
@@ -143,70 +43,39 @@ pub fn Font.place(font: Font, text: str, size: f64, spacing: f64, mut starts: Ve
 
 /// The shape of a character, with `size` pixels to the font's units and the origin at the start of its line.
 pub fn Font.outline(font: Font, char: u32, size: f64) -> Path fails { Refused } {
-    let path = Path.new()
-    let glyph = font.glyph(char)?
-    let from = if font.long_offsets { u32_at(font.offsets + glyph * 4) } else { u16_at(font.offsets + glyph * 2) * 2 }
-    let to = if font.long_offsets { u32_at(font.offsets + glyph * 4 + 4) } else { u16_at(font.offsets + glyph * 2 + 2) * 2 }
-    if from == to { return path }
-    let at = font.outlines + from
-    if i16_at(at) < 0 { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the font makes from other characters" } }
-    let ends = [u16_at(at + 10 + i * 2) for i in 0..u16_at(at)]
-    let count = ends[ends.len() - 1] + 1
-    at += 10 + ends.len() * 2
-    at += 2 + u16_at(at)
-    let flags: Vec<u8> = []
-    while flags.len() < count {
-        let flag = FONT[at]
-        at += 1
-        flags.push(flag)
-        if flag & 8 != 0 {
-            for _ in 0..FONT[at] { flags.push(flag) }
-            at += 1
-        }
+    let face = font.face()?
+    let glyph = glyph_of(face, char)?
+    let out = Outline { path: Path.new(), scale: size / face.metrics().units_per_em.to_f64(), pen: Spot { x: 0.0, y: 0.0 } }
+    face.outline_into(glyph, mut text.font.Scratch.new(), mut out) catch {
+        text.font.Error { .. } => { fail Refused { why: "\"${std.text.from_scalar(char)}\", which the font draws in an unknown way" } },
     }
-    let (xs, ys): (Vec<f64>, Vec<f64>) = ([], [])
-    let scale = size / font.units.to_f64()
-    for (short, same, vertical) in [(2u8, 16u8, false), (4, 32, true)] {
-        let value: i64 = 0
-        for flag in flags {
-            if flag & short != 0 {
-                value += if flag & same != 0 { FONT[at].to_i64() } else { -FONT[at].to_i64() }
-                at += 1
-            } else if flag & same == 0 {
-                value += i16_at(at)
-                at += 2
-            }
-            if vertical { ys.push(-value.to_f64() * scale) } else { xs.push(value.to_f64() * scale) }
-        }
-    }
-    let first = 0u64
-    for end in ends {
-        let points = [Spot { x: xs[i].to_f32(), y: ys[i].to_f32() } for i in first..end + 1]
-        let on = [flags[i] & 1 != 0 for i in first..end + 1]
-        add_contour(mut path, points, on)
-        first = end + 1
-    }
-    path
+    out.path
 }
 
-priv fn middle(a: Spot, b: Spot) -> Spot { Spot { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 } }
+/// Turns what the font says into a path: larger, and with `y` going down.
+priv struct Outline { path: Path, scale: f64, pen: Spot }
 
-/// A closed line of quadratic curves. Between two control points in a row there is a point that the file leaves out.
-priv fn add_contour(mut path: Path, points: [Spot], on: [bool]) {
-    let n = points.len()
-    if n < 2 { return }
-    let pen = if on[0] { points[0] } else if on[n - 1] { points[n - 1] } else { middle(points[0], points[n - 1]) }
-    path.push(.Move, pen)
-    for i in 0..n {
-        let next = (i + 1) % n
-        if on[i] {
-            pen = points[i]
-            path.push(.Line, pen)
-            continue
-        }
-        let end = if on[next] { points[next] } else { middle(points[i], points[next]) }
-        path.push_quadratic(pen, points[i], end)
-        pen = end
+priv fn Outline.spot(o: Outline, x: f32, y: f32) -> Spot {
+    Spot { x: (x.to_f64() * o.scale).to_f32(), y: (-y.to_f64() * o.scale).to_f32() }
+}
+
+impl text.font.OutlineSink for Outline {
+    fn move_to(mut sink: Outline, x: f32, y: f32) {
+        sink.pen = sink.spot(x, y)
+        sink.path.push(.Move, sink.pen)
     }
-    path.steps.push(.Close)
+    fn line_to(mut sink: Outline, x: f32, y: f32) {
+        sink.pen = sink.spot(x, y)
+        sink.path.push(.Line, sink.pen)
+    }
+    fn quad_to(mut sink: Outline, cx: f32, cy: f32, x: f32, y: f32) {
+        let end = sink.spot(x, y)
+        sink.path.push_quadratic(sink.pen, sink.spot(cx, cy), end)
+        sink.pen = end
+    }
+    fn cubic_to(mut sink: Outline, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        sink.pen = sink.spot(x, y)
+        sink.path.push_cubic(sink.spot(c1x, c1y), sink.spot(c2x, c2y), sink.pen)
+    }
+    fn close(mut sink: Outline) { sink.path.steps.push(.Close) }
 }

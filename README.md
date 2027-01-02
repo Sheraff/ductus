@@ -21,7 +21,7 @@ All 194 drawings, on a Ryzen 9 9955HX:
 | | With Chrome | Ductus |
 |---|---|---|
 | Time | 3.4 s | 0.03 s |
-| Peak memory, all processes | 752 MB | 2.3 MB |
+| Peak memory, all processes | 752 MB | 2.8 MB |
 
 ## How it works
 
@@ -31,8 +31,8 @@ All 194 drawings, on a Ryzen 9 9955HX:
   one bit per pixel, 64 at a time: first small, to find about where they fit, then large, to find it to a 20th of a unit.
 - **The timeline and the files** are in `src/finish.blood` and `src/site.blood`.
 
-The font is part of the program (`src/font_data.blood`), and looked up right there. Drawings are finished one at a time in
-the same few buffers.
+The font is part of the program (`src/font_data.blood`), and read with Blood's own `text.font`. Drawings are finished one at a
+time in the same few buffers.
 
 ## Compared with Chrome
 
@@ -60,7 +60,7 @@ that are not in the alphabet. The first path must be the white eraser.
 ## Install
 
 ```sh
-npm install --save-dev "github:Sheraff/ductus#semver:^0.2.5"
+npm install --save-dev "github:Sheraff/ductus#semver:^0.2.6"
 ```
 
 The program is static, for Linux on x86-64 with AVX2 (2013 or later). [Releases](https://github.com/Sheraff/ductus/releases)
@@ -68,7 +68,7 @@ have it without the package.
 
 ## Build
 
-Needs Blood 0.0.26 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`), with its LLD for `--lto`. The result needs a CPU
+Needs Blood 0.0.30 and Clang 16 or later (`$BLOOD_CC` if it is not on `PATH`), with its LLD for `--lto`. The result needs a CPU
 with AVX2.
 
 ```sh

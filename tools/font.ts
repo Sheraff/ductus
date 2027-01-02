@@ -14,7 +14,7 @@ function readFont(woff: Buffer) {
 		const [offset, packed, size] = [woff.readUInt32BE(at + 4), woff.readUInt32BE(at + 8), woff.readUInt32BE(at + 12)]
 		const data = woff.subarray(offset, offset + packed)
 		return { tag: woff.toString('latin1', at, at + 4), data: packed < size ? inflateSync(data) : data }
-	}).filter(({ tag }) => ['cmap', 'glyf', 'head', 'hhea', 'hmtx', 'kern', 'loca'].includes(tag))
+	}).filter(({ tag }) => ['cmap', 'glyf', 'head', 'hhea', 'hmtx', 'kern', 'loca', 'maxp'].includes(tag))
 	const head = Buffer.alloc(12 + tables.length * 16)
 	woff.copy(head, 0, 4, 8)
 	head.writeUInt16BE(tables.length, 4)

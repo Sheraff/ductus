@@ -27,7 +27,7 @@ priv fn refusal(svg: str) -> str {
 priv const BLOCK: str = "<svg viewBox=\"0 0 20 36.5\"><defs><path d=\"M2,10h10v18h-10z\"/></defs><clipPath></clipPath><path d=\"M7,10v18\"/></svg>"
 
 priv fn letters() -> Alphabet fails { Refused } {
-    let alphabet = Alphabet.new()
+    let alphabet = Alphabet.new()?
     let desk = Desk.new()
     for char in ["m", "e", "&", "i", "a", "b"] { alphabet.learn(char, BLOCK, mut desk)? }
     alphabet
@@ -39,8 +39,6 @@ priv fn value_after(svg: str, from: str, name: str) -> str {
     let at = (std.text.find_from(svg, " $name=\"", start) ?? svg.len() - 1) + name.len() + 3
     svg[at..std.bytes.find_byte(svg, at, svg.len(), '"')].clone()
 }
-
-priv fn close(a: f64, b: f64, by: f64) -> bool { (a - b).abs() <= by }
 
 priv fn read(d: str) -> Path fails { Refused } {
     let path = Path.new()
@@ -56,18 +54,18 @@ test "lengths are as long as the line" {
     // A new shape starts without a line to it.
     assert length_of("m1,1 3,4m100,0l3,4")? == 10.0
     // A quarter of a circle, as good as a cubic gets.
-    assert close(length_of("M100,0C100,55.2285,55.2285,100,0,100")?, 157.1017, 0.0001)
+    std.test.assert_close("quarter of a circle", length_of("M100,0C100,55.2285,55.2285,100,0,100")?, 157.1017, 0.0001)
     // The same parabola, written in three ways.
     let parabola = length_of("M0,0Q50,100,100,0")?
-    assert close(parabola, 147.8943, 0.0001)
-    assert close(length_of("M0,0q50,100,100,0t100,0")?, parabola * 2.0, 0.0001)
-    assert close(length_of("M0,0C33.33333,66.66667,66.66667,66.66667,100,0")?, parabola, 0.0001)
+    std.test.assert_close("parabola", parabola, 147.8943, 0.0001)
+    std.test.assert_close("two quadratics", length_of("M0,0q50,100,100,0t100,0")?, parabola * 2.0, 0.0001)
+    std.test.assert_close("as a cubic", length_of("M0,0C33.33333,66.66667,66.66667,66.66667,100,0")?, parabola, 0.0001)
     // There and back again: the pen stops in the middle of a curve.
-    assert close(length_of("M0,0C100,0,-60,0,40,0")?, 97.6461, 0.0001)
+    std.test.assert_close("there and back", length_of("M0,0C100,0,-60,0,40,0")?, 97.6461, 0.0001)
 }
 
 test "a line that turns back twice is measured all the way" {
-    assert close(length_of("M21.96,0C270.02,0,11.95,0,253.1,0")?, 235.5592, 0.001)
+    std.test.assert_close("length", length_of("M21.96,0C270.02,0,11.95,0,253.1,0")?, 235.5592, 0.001)
 }
 
 test "a length halfway between two decimals is rounded up" {
@@ -75,7 +73,8 @@ test "a length halfway between two decimals is rounded up" {
 }
 
 test "smooth curves go on in the direction of the last one" {
-    assert close(length_of("M0,0c0,50,50,50,50,0s50,-50,50,0")?, length_of("M0,0c0,50,50,50,50,0c0,-50,50,-50,50,0")?, 1.0e-9)
+    let whole = length_of("M0,0c0,50,50,50,50,0c0,-50,50,-50,50,0")?
+    std.test.assert_close("length", length_of("M0,0c0,50,50,50,50,0s50,-50,50,0")?, whole, 1.0e-9)
 }
 
 test "broken path data is refused" {
@@ -148,11 +147,11 @@ test "any list is read or refused" (_seed: u64, mut t: std.Tape) {
 
 /// Illustrator says where it starts a new piece of a line, so these are its own positions.
 test "text is where Illustrator puts it" {
-    let font = Font.open()
+    let font = Font.open()?
     let starts: Vec<f64> = []
     for (text, want) in [("wha", 43.26f64), ("inse", 41.46), ("jealo", 66.7), ("po", 16.12)] {
         font.place(text, 30.74, 0.0, mut starts)?
-        assert close(starts[starts.len() - 1], want, 0.006)
+        std.test.assert_close(text, starts[starts.len() - 1], want, 0.006)
     }
     // Kerning pulls the second letter all the way: 595 units and 51 less.
     font.place("at", 1024.0, 0.0, mut starts)?
@@ -180,7 +179,7 @@ priv fn write_path(path: Path, x: f64, y: f64) -> str {
 
 /// The font's own letters, put somewhere else, must find the way back.
 test "letters find their place" {
-    let font = Font.open()
+    let font = Font.open()?
     let desk = Desk.new()
     let shifts: [(f64, f64); 4] = [(0.0, 0.0), (1.35, -0.8), (-2.1, 2.45), (0.05, 2.9)]
     let i = 0u64
@@ -190,13 +189,14 @@ test "letters find their place" {
         let clip = write_path(font.outline(std.text.decode_char(char, 0).c, FONT_SIZE)?, x, y)
         let glyph = Glyph { char: std.text.decode_char(char, 0).c, name: "", height: 10.0, strokes: [Stroke { clip, pen: "M0,0", length: 0.0 }], x: 0.0, y: 0.0 }
         glyph.align(font, mut desk)?
-        assert close(glyph.x, -x, 0.051) && close(glyph.y, -y, 0.051)
+        std.test.assert_close("x of $char", glyph.x, -x, 0.051)
+        std.test.assert_close("y of $char", glyph.y, -y, 0.051)
     }
 }
 
 test "strokes of a neighbour are dropped" {
     let stranger = "<defs><path d=\"M-9,10h9v18h-9z\"/></defs><clipPath></clipPath><path d=\"M-5,10v18\"/>"
-    let alphabet = Alphabet.new()
+    let alphabet = Alphabet.new()?
     alphabet.learn("a", BLOCK.replace("<defs>", "$stranger<defs>"), mut Desk.new())?
     assert alphabet.glyphs[0].strokes.len() == 1 && alphabet.glyphs[0].strokes[0].pen == "M7,10v18"
 }
@@ -205,7 +205,7 @@ test "a letter does not depend on the one before it" {
     // What is left of a tall shape must not end up in the next letter.
     let tall = BLOCK.replace("M2,10h10v18h-10z", "M2,-5h30v45h-30z")
     let desk = Desk.new()
-    let (after, alone) = (Alphabet.new(), Alphabet.new())
+    let (after, alone) = (Alphabet.new()?, Alphabet.new()?)
     after.learn(".", tall, mut desk)?
     after.learn("a", BLOCK, mut desk)?
     alone.learn("a", BLOCK, mut Desk.new())?
@@ -214,14 +214,14 @@ test "a letter does not depend on the one before it" {
 
 /// An ampersand can look nothing like the font's.
 test "letters do not wander off" {
-    let alphabet = Alphabet.new()
+    let alphabet = Alphabet.new()?
     let far = "<svg viewBox=\"0 0 20 36.5\"><defs><path d=\"M2,-9h10v4h-10z\"/></defs><clipPath></clipPath><path d=\"M7,-9v4\"/></svg>"
     alphabet.learn("a", far, mut Desk.new())?
     assert alphabet.glyphs[0].x.abs() <= 3.25 && alphabet.glyphs[0].y.abs() <= 3.25
 }
 
 test "letters that nobody can see are refused" {
-    let alphabet = Alphabet.new()
+    let alphabet = Alphabet.new()?
     for d in ["M200,200h10v10h-10z", "M100,5v0.001h0.001z"] {
         let result = try alphabet.learn("a", BLOCK.replace("M2,10h10v18h-10z", d), mut Desk.new())
         assert result.is_err()
@@ -240,7 +240,7 @@ test "shapes are filled like in an SVG" {
         b.fill(read(d)?, 0.0, mut desk.filler)
         area = 0
         for bits in b.bits { area += bits.popcount() }
-        assert close(area.to_f64() / 400.0, want.to_f64(), 0.6)
+        std.test.assert_close(d, area.to_f64() / 400.0, want.to_f64(), 0.6)
     }
 }
 
@@ -283,7 +283,7 @@ test "a drawing gets strokes, a timeline and its text" {
 }
 
 test "strokes share a letter's position and pick up the next run's color and size" {
-    let alphabet = Alphabet.new()
+    let alphabet = Alphabet.new()?
     alphabet.learn("a", BLOCK, mut Desk.new())?
     // Two strokes at a known offset, independent of how the block fits the font.
     alphabet.glyphs[0].x = 0.0
