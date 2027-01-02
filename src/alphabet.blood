@@ -468,7 +468,7 @@ priv fn Pair.keep_best(p: Pair, misses: u64, mut g: Glyph, x: i64, y: i64, mut f
 
 pub struct Alphabet { pub font: Font, pub glyphs: Vec<Glyph>, pub ascii: [u16; 128] }
 
-pub fn Alphabet.new() -> Alphabet { Alphabet { font: Font.open(), glyphs: [], ascii: [0u16; 128] } }
+pub fn Alphabet.new() -> Alphabet fails { Refused } { Alphabet { font: Font.open()?, glyphs: [], ascii: [0u16; 128] } }
 
 /// Which letter is written for a character.
 @inline

@@ -7,8 +7,8 @@ priv const USAGE: str = """
 
 pub struct Stop { pub text: str, pub code: u8 }
 
-priv fn read_letters(folder: str) -> Alphabet needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
-    let alphabet = Alphabet.new()
+priv fn read_letters(folder: str) -> Alphabet needs { std.sys.Fs } fails { Stop, Refused, std.sys.IoError } {
+    let alphabet = Alphabet.new()?
     let desk = Desk.new()
     let data = std.bytes.Bytes.new()
     let path = std.path.join(folder, "characters.json")
